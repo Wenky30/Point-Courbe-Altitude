@@ -1,0 +1,45 @@
+.root, .menu-bar, .menu, .menu-item, .button, .label, .text-field, .table-view, .titled-pane, .titled-pane > .title, .check-box, .radio-button, .combo-box, .toggle-button, .slider {
+    -fx-font-family: 'Segoe UI', sans-serif;
+    -fx-font-size: 12px;
+}
+
+/* On garde les couleurs du ToolBar */
+.tool-bar .button, .tool-bar .toggle-button {
+    -fx-text-fill: #333333;
+}
+
+/* SketchUp Style pour TitledPane */
+.sketchup-pane {
+    -fx-background-color: #f0f0f0;
+    -fx-padding: 0;
+}
+
+.sketchup-pane > .title {
+    -fx-background-color: #e5e5e5;
+    -fx-border-color: #ffffff #ffffff #cccccc #ffffff;
+    -fx-border-width: 1 1 1 1;
+    -fx-padding: 4 8 4 8;
+    -fx-background-radius: 0;
+    -fx-border-radius: 0;
+}
+
+.sketchup-pane:expanded > .title {
+    -fx-border-color: #ffffff #ffffff #cccccc #ffffff;
+}
+
+.sketchup-pane > .title > .text {
+    -fx-font-weight: normal;
+    -fx-text-fill: #333333;
+}
+
+.sketchup-pane > .content {
+    -fx-background-color: #ffffff;
+    -fx-border-color: #cccccc;
+    -fx-border-width: 0 0 1 0;
+    -fx-background-radius: 0;
+    -fx-padding: 10;
+}
+
+.sketchup-pane > .title > .arrow-button .arrow {
+    -fx-background-color: #666666;
+}
