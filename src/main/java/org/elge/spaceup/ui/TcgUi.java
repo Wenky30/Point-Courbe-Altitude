@@ -16,37 +16,84 @@ import javafx.scene.control.TitledPane;
 import javafx.scene.control.ScrollPane;
 import javafx.scene.control.ToggleButton;
 import javafx.scene.layout.Priority;
+import org.elge.spaceup.app.ApplicationContext;
+import org.elge.spaceup.core.PointSearchFilter;
+import org.elge.spaceup.core.TopographicSpatialIndex;
 import org.elge.spaceup.model.ContourSegment;
 import org.elge.spaceup.model.Point;
 import org.elge.spaceup.model.Triangle;
 import org.elge.spaceup.model.InterpolationRecord;
 import org.elge.spaceup.service.*;
+import javafx.concurrent.Task;
+import java.util.concurrent.atomic.AtomicLong;
 import atlantafx.base.theme.PrimerDark;
 import atlantafx.base.theme.PrimerLight;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.SerializationFeature;
+import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import javafx.beans.property.SimpleStringProperty;
+import javafx.stage.FileChooser;
+import org.elge.spaceup.model.Project;
+import org.elge.spaceup.model.ProjectMetadata;
+import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.logging.FileHandler;
+import java.util.logging.Level;
+import java.util.logging.Logger;
+import java.util.logging.SimpleFormatter;
 
 public class TcgUi extends Application {
 
-    // Services
-    private final CsvReaderService csvService = new CsvReaderService();
-    private final TriangulationService triangulationService = new TriangulationService();
-    private final ContourService contourService = new ContourService();
-    private final ExportService dxfExportService = new ExportService();
-    private final PdfExportService pdfExportService = new PdfExportService();
+    private static final Logger LOGGER = Logger.getLogger(TcgUi.class.getName());
+    private static final String APP_VERSION = "1.0.0";
+
+    // Services (résolus via le conteneur ApplicationContext)
+    private final ApplicationContext appContext = ApplicationContext.getInstance();
+    private final CsvReaderService csvService = appContext.get(CsvReaderService.class);
+    private final TriangulationService triangulationService = appContext.get(TriangulationService.class);
+    private final ContourService contourService = appContext.get(ContourService.class);
+    private final ExportService dxfExportService = appContext.get(ExportService.class);
+    private final PdfExportService pdfExportService = appContext.get(PdfExportService.class);
+    private final UpdateService updateService = appContext.get(UpdateService.class);
+    private final ObjectMapper projectMapper = createProjectMapper();
+    private File lastDirectory;
+    private File currentProjectFile;
+    private Stage primaryStageRef;
+    private SplitPane mainSplitPane;
+    private VBox sidebarPane;
+    private CheckMenuItem sidebarMenuItem;
 
     // Data
     private List<Point> points;
     private List<Triangle> triangles;
     private List<ContourSegment> contours;
+    private List<InterpolationRecord> lastInterpolations = new ArrayList<>();
+    private volatile TopographicSpatialIndex spatialIndex = TopographicSpatialIndex.empty();
+    private final AtomicLong calculationVersion = new AtomicLong(0);
+    private final ExecutorService processingExecutor = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "tcg-terrain-worker");
+        t.setDaemon(true);
+        return t;
+    });
+    private record TerrainComputationResult(
+            long version,
+            List<Triangle> triangles,
+            List<ContourSegment> contours,
+            List<InterpolationRecord> interpolations,
+            TopographicSpatialIndex spatialIndex,
+            int duplicateCount) {}
 
     // View State
     private double zoom = 10.0;
@@ -106,10 +153,26 @@ public class TcgUi extends Application {
     // UI Components
     private Canvas canvas;
     private Label statusLabel;
+    private ProgressIndicator busyIndicator;
     private TableView<Point> pointTable;
+    private Label eqLabel;
+    private Slider eqSlider;
+    private TextField latField;
+    private TextField lonField;
+    private Slider northSlider;
+    private CheckBox mode3DCb;
+    private ToggleButton btn3D;
+    private MenuItem undoItem;
+    private MenuItem redoItem;
+    private boolean isSyncingControls = false;
+    private final java.util.Deque<List<Point>> undoStack = new java.util.ArrayDeque<>();
+    private final java.util.Deque<List<Point>> redoStack = new java.util.ArrayDeque<>();
+    private static final int MAX_UNDO_HISTORY = 30;
 
     @Override
     public void start(Stage primaryStage) {
+        this.primaryStageRef = primaryStage;
+        configureFileLogging();
         Application.setUserAgentStylesheet(new PrimerLight().getUserAgentStylesheet());
         
         BorderPane root = new BorderPane();
@@ -124,7 +187,7 @@ public class TcgUi extends Application {
         root.setTop(topContainer);
 
         // 2. Sidebar & Canvas in SplitPane
-        VBox sidebar = createSidebar();
+        sidebarPane = createSidebar();
 
         Pane canvasContainer = new Pane();
         canvas = new Canvas(800, 600);
@@ -133,12 +196,12 @@ public class TcgUi extends Application {
         canvasContainer.getChildren().add(canvas);
         canvasContainer.setStyle("-fx-background-color: transparent;"); // Plus de blanc forcé
         
-        SplitPane splitPane = new SplitPane();
-        splitPane.getItems().addAll(canvasContainer, sidebar);
-        splitPane.setDividerPositions(0.75);
-        SplitPane.setResizableWithParent(sidebar, false);
+        mainSplitPane = new SplitPane();
+        mainSplitPane.getItems().addAll(canvasContainer, sidebarPane);
+        mainSplitPane.setDividerPositions(0.75);
+        SplitPane.setResizableWithParent(sidebarPane, false);
         
-        root.setCenter(splitPane);
+        root.setCenter(mainSplitPane);
 
         // 3. Status Bar
         HBox statusBar = createStatusBar();
@@ -148,7 +211,7 @@ public class TcgUi extends Application {
         setupInteractions();
 
         // Scene
-        Scene scene = new Scene(root, 1200, 600);
+        Scene scene = new Scene(root, 1200, 720);
         
         // Charger le CSS personnalisé pour forcer la police
         URL cssUrl = getClass().getResource("/custom.css");
@@ -156,12 +219,50 @@ public class TcgUi extends Application {
             scene.getStylesheets().add(cssUrl.toExternalForm());
         }
 
-        primaryStage.setTitle("TG - Topographic Generator PRO");
+        primaryStage.setTitle("TG - Topographic Generator PRO v" + APP_VERSION);
         primaryStage.setScene(scene);
+        primaryStage.setOnCloseRequest(e -> shutdownResources());
         primaryStage.show();
 
         // Initial Load
         refreshData();
+        zoomExtents();
+    }
+
+    @Override
+    public void stop() {
+        shutdownResources();
+    }
+
+    private void shutdownResources() {
+        if (tileLoader != null && !tileLoader.isShutdown()) {
+            tileLoader.shutdownNow();
+        }
+        if (processingExecutor != null && !processingExecutor.isShutdown()) {
+            processingExecutor.shutdownNow();
+        }
+    }
+
+    private static ObjectMapper createProjectMapper() {
+        ObjectMapper mapper = new ObjectMapper();
+        mapper.registerModule(new JavaTimeModule());
+        mapper.disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS);
+        mapper.enable(SerializationFeature.INDENT_OUTPUT);
+        return mapper;
+    }
+
+    private void configureFileLogging() {
+        try {
+            Path logDir = Paths.get(System.getProperty("user.home"), ".spaceup", "logs");
+            Files.createDirectories(logDir);
+            FileHandler handler = new FileHandler(logDir.resolve("tcg.log").toString(), 1024 * 1024, 3, true);
+            handler.setFormatter(new SimpleFormatter());
+            Logger rootLogger = Logger.getLogger("org.elge.spaceup");
+            rootLogger.addHandler(handler);
+            rootLogger.setLevel(Level.INFO);
+        } catch (Exception ignored) {
+            // Do not fail startup if log directory is not writable
+        }
     }
 
     private MenuBar createMenuBar() {
@@ -173,8 +274,13 @@ public class TcgUi extends Application {
         openItem.setAccelerator(new javafx.scene.input.KeyCodeCombination(javafx.scene.input.KeyCode.O, javafx.scene.input.KeyCombination.CONTROL_DOWN));
         openItem.setOnAction(e -> openFile());
 
-        MenuItem saveItem = new MenuItem("Enregistrer Projet");
+        MenuItem openProjectItem = new MenuItem("Ouvrir Projet...");
+        openProjectItem.setAccelerator(new javafx.scene.input.KeyCodeCombination(javafx.scene.input.KeyCode.O, javafx.scene.input.KeyCombination.CONTROL_DOWN, javafx.scene.input.KeyCombination.SHIFT_DOWN));
+        openProjectItem.setOnAction(e -> openProject());
+
+        MenuItem saveItem = new MenuItem("Enregistrer Projet...");
         saveItem.setAccelerator(new javafx.scene.input.KeyCodeCombination(javafx.scene.input.KeyCode.S, javafx.scene.input.KeyCombination.CONTROL_DOWN));
+        saveItem.setOnAction(e -> saveProject());
         
         MenuItem exportPdfItem = new MenuItem("Exporter Rapport PDF...");
         exportPdfItem.setAccelerator(new javafx.scene.input.KeyCodeCombination(javafx.scene.input.KeyCode.P, javafx.scene.input.KeyCombination.CONTROL_DOWN));
@@ -184,74 +290,97 @@ public class TcgUi extends Application {
         exportDxfItem.setAccelerator(new javafx.scene.input.KeyCodeCombination(javafx.scene.input.KeyCode.D, javafx.scene.input.KeyCombination.CONTROL_DOWN));
         exportDxfItem.setOnAction(e -> exportDxf());
 
-        MenuItem exitItem = new MenuItem("Quitter");
-        exitItem.setOnAction(e -> javafx.application.Platform.exit());
+        MenuItem exportCsvItem = new MenuItem("Exporter Points CSV...");
+        exportCsvItem.setOnAction(e -> exportPointsCsv());
 
-        fileMenu.getItems().addAll(openItem, saveItem, new SeparatorMenuItem(), exportPdfItem, exportDxfItem, new SeparatorMenuItem(), exitItem);
+        MenuItem exitItem = new MenuItem("Quitter");
+        exitItem.setOnAction(e -> {
+            shutdownResources();
+            javafx.application.Platform.exit();
+        });
+
+        fileMenu.getItems().addAll(openItem, openProjectItem, saveItem, new SeparatorMenuItem(), exportPdfItem, exportDxfItem, exportCsvItem, new SeparatorMenuItem(), exitItem);
 
         // --- MENU ÉDITION ---
         Menu editMenu = new Menu("Édition");
+        undoItem = new MenuItem("Annuler");
+        undoItem.setAccelerator(new javafx.scene.input.KeyCodeCombination(javafx.scene.input.KeyCode.Z, javafx.scene.input.KeyCombination.CONTROL_DOWN));
+        undoItem.setDisable(true);
+        undoItem.setOnAction(e -> undo());
+
+        redoItem = new MenuItem("Rétablir");
+        redoItem.setAccelerator(new javafx.scene.input.KeyCodeCombination(javafx.scene.input.KeyCode.Y, javafx.scene.input.KeyCombination.CONTROL_DOWN));
+        redoItem.setDisable(true);
+        redoItem.setOnAction(e -> redo());
+
         MenuItem deleteItem = new MenuItem("Supprimer l'entité");
         deleteItem.setAccelerator(new javafx.scene.input.KeyCodeCombination(javafx.scene.input.KeyCode.DELETE));
         deleteItem.setOnAction(e -> {
-            if (selectedEntity instanceof Point) {
+            if (selectedEntity instanceof Point && points != null) {
+                pushUndoSnapshot();
                 points.remove(selectedEntity);
+                selectEntity(null);
                 refreshAfterEdit();
             }
         });
         
         MenuItem settingsItem = new MenuItem("Paramètres du projet...");
-        editMenu.getItems().addAll(deleteItem, new SeparatorMenuItem(), settingsItem);
+        settingsItem.setOnAction(e -> {
+            if (showExportSettingsDialog("Paramètres du projet")) {
+                redraw();
+                if (statusLabel != null) {
+                    statusLabel.setText("Paramètres du projet mis à jour.");
+                }
+            }
+        });
+        editMenu.getItems().addAll(undoItem, redoItem, new SeparatorMenuItem(), deleteItem, new SeparatorMenuItem(), settingsItem);
 
         // --- MENU AFFICHAGE ---
         Menu viewMenu = new Menu("Affichage");
         MenuItem zoomExtentsItem = new MenuItem("Zoom Étendu");
         zoomExtentsItem.setAccelerator(new javafx.scene.input.KeyCodeCombination(javafx.scene.input.KeyCode.E, javafx.scene.input.KeyCombination.CONTROL_DOWN));
-        zoomExtentsItem.setOnAction(e -> {
-            if (points != null && !points.isEmpty()) {
-                double minX = points.stream().mapToDouble(Point::getX).min().orElse(0);
-                double maxX = points.stream().mapToDouble(Point::getX).max().orElse(0);
-                double minY = points.stream().mapToDouble(Point::getY).min().orElse(0);
-                double maxY = points.stream().mapToDouble(Point::getY).max().orElse(0);
-                double pad = 20;
-                double scaleX = (canvas.getWidth() - pad * 2) / (maxX - minX);
-                double scaleY = (canvas.getHeight() - pad * 2) / (maxY - minY);
-                zoom = Math.min(scaleX, scaleY);
-                offsetX = pad - (minX * zoom);
-                offsetY = pad - (minY * zoom);
-                redraw();
-            }
-        });
+        zoomExtentsItem.setOnAction(e -> zoomExtents());
 
         CheckMenuItem gridItem = new CheckMenuItem("Afficher la Grille");
         gridItem.setSelected(showGrid);
         gridItem.setOnAction(e -> { showGrid = gridItem.isSelected(); redraw(); });
 
+        sidebarMenuItem = new CheckMenuItem("Afficher la Palette");
+        sidebarMenuItem.setSelected(true);
+        sidebarMenuItem.setOnAction(e -> toggleSidebar(sidebarMenuItem.isSelected()));
+
         MenuItem refreshItem = new MenuItem("Actualiser");
         refreshItem.setOnAction(e -> redraw());
 
-        viewMenu.getItems().addAll(zoomExtentsItem, new SeparatorMenuItem(), gridItem, refreshItem);
+        viewMenu.getItems().addAll(zoomExtentsItem, new SeparatorMenuItem(), gridItem, sidebarMenuItem, refreshItem);
 
         // --- MENU TOPOGRAPHIE ---
         Menu topoMenu = new Menu("Topographie");
         MenuItem triangulateItem = new MenuItem("Recalculer le TIN");
         triangulateItem.setOnAction(e -> {
-            triangles = triangulationService.triangulate(points);
-            redraw();
+            if (points == null || points.size() < 3) {
+                showError("Triangulation impossible", "Au moins 3 points sont nécessaires pour calculer le maillage TIN.");
+                return;
+            }
+            scheduleTerrainRecalculation(true, "TIN recalculé");
         });
 
         MenuItem contoursItem = new MenuItem("Générer Courbes");
-        contoursItem.setOnAction(e -> {
-            refreshContours();
-            redraw();
-        });
+        contoursItem.setOnAction(e -> refreshContours());
 
         topoMenu.getItems().addAll(triangulateItem, contoursItem);
 
         // --- MENU AIDE ---
         Menu helpMenu = new Menu("Aide");
-        helpMenu.getItems().add(new MenuItem("Guide de l'utilisateur"));
-        helpMenu.getItems().add(new MenuItem("À propos"));
+        MenuItem guideItem = new MenuItem("Guide de l'utilisateur");
+        guideItem.setOnAction(e -> showUserGuide());
+        MenuItem updateItem = new MenuItem("Vérifier les mises à jour...");
+        updateItem.setOnAction(e -> checkForUpdates());
+        MenuItem updateConfigItem = new MenuItem("Configurer la source de mise à jour...");
+        updateConfigItem.setOnAction(e -> showUpdateSettingsDialog());
+        MenuItem aboutItem = new MenuItem("À propos");
+        aboutItem.setOnAction(e -> showAboutDialog());
+        helpMenu.getItems().addAll(guideItem, new SeparatorMenuItem(), updateItem, updateConfigItem, new SeparatorMenuItem(), aboutItem);
 
         menuBar.getMenus().addAll(fileMenu, editMenu, viewMenu, topoMenu, helpMenu);
         return menuBar;
@@ -263,6 +392,7 @@ public class TcgUi extends Application {
         Button btnOpen = new Button("📂 Importer");
         btnOpen.setOnAction(e -> openFile());
         Button btnSave = new Button("💾 Enregistrer");
+        btnSave.setOnAction(e -> saveProject());
         Button btnRefresh = new Button("🔄 Actualiser");
         btnRefresh.setOnAction(e -> redraw());
         
@@ -301,11 +431,7 @@ public class TcgUi extends Application {
         
         Separator sep2 = new Separator();
         
-        ToggleButton btn3D = new ToggleButton("🧊 Mode 3D");
-        btn3D.setOnAction(e -> {
-            is3DMode = btn3D.isSelected();
-            redraw();
-        });
+        btn3D = new ToggleButton("🧊 Mode 3D");
 
         Button btnZoomIn = new Button("➕ Zoom In");
         btnZoomIn.setOnAction(e -> { zoom *= 1.2; redraw(); });
@@ -321,11 +447,18 @@ public class TcgUi extends Application {
         Button btnDxf = new Button("📐 Exporter DXF");
         btnDxf.setOnAction(e -> exportDxf());
 
+        Separator sep4 = new Separator();
+
+        Button btnUpdate = new Button("🔄 Mise à jour");
+        btnUpdate.setTooltip(new Tooltip("Vérifier et installer les mises à jour"));
+        btnUpdate.setOnAction(e -> checkForUpdates());
+
         toolBar.getItems().addAll(
             btnOpen, btnSave, btnRefresh, sep1,
             btnSelect, btnMeasure, btnPan, sep2,
             btn3D, btnZoomIn, btnZoomOut, sep3,
-            btnPdf, btnDxf
+            btnPdf, btnDxf, sep4,
+            btnUpdate
         );
         
         // Apparence façon SketchUp
@@ -379,9 +512,19 @@ public class TcgUi extends Application {
             zField.setPrefWidth(80);
             zField.setOnAction(e -> {
                 try {
-                    p.setZ(Double.parseDouble(zField.getText()));
+                    double newZ = parseFrenchDouble(zField.getText());
+                    pushUndoSnapshot();
+                    p.setZ(newZ);
                     refreshAfterEdit();
-                } catch (Exception ex) {}
+                    if (statusLabel != null) {
+                        statusLabel.setText(String.format(java.util.Locale.US, "Altitude du point %s mise à jour : %.4f m", p.getId(), newZ));
+                    }
+                } catch (Exception ex) {
+                    if (statusLabel != null) {
+                        statusLabel.setText("Altitude invalide : " + zField.getText());
+                    }
+                    zField.setText(String.format(java.util.Locale.US, "%.4f", p.getZ()));
+                }
             });
             grid.addRow(6, new Label("Z (Alt):"), zField);
         } else if (selectedEntity instanceof Triangle) {
@@ -517,9 +660,17 @@ public class TcgUi extends Application {
         Region spacer = new Region();
         HBox.setHgrow(spacer, Priority.ALWAYS);
         Button btnPin = new Button("📌");
-        btnPin.setStyle("-fx-background-color: transparent; -fx-padding: 2; -fx-font-size: 10px; -fx-border-color: #999; -fx-border-radius: 2;");
+        btnPin.setTooltip(new Tooltip("Réinitialiser la largeur de la palette"));
+        btnPin.setStyle("-fx-background-color: transparent; -fx-padding: 2; -fx-font-size: 10px; -fx-border-color: #999; -fx-border-radius: 2; -fx-cursor: hand;");
+        btnPin.setOnAction(e -> {
+            if (mainSplitPane != null) {
+                mainSplitPane.setDividerPositions(0.75);
+            }
+        });
         Button btnCloseHeader = new Button("✖");
-        btnCloseHeader.setStyle("-fx-background-color: transparent; -fx-padding: 2; -fx-font-size: 10px; -fx-border-color: #999; -fx-border-radius: 2;");
+        btnCloseHeader.setTooltip(new Tooltip("Masquer la palette (Affichage > Afficher la Palette)"));
+        btnCloseHeader.setStyle("-fx-background-color: transparent; -fx-padding: 2; -fx-font-size: 10px; -fx-border-color: #999; -fx-border-radius: 2; -fx-cursor: hand;");
+        btnCloseHeader.setOnAction(e -> toggleSidebar(false));
         HBox headerButtons = new HBox(4, btnPin, btnCloseHeader);
         paletteHeader.getChildren().addAll(paletteTitle, spacer, headerButtons);
 
@@ -537,13 +688,15 @@ public class TcgUi extends Application {
         updateEntityPanel();
 
         // Equidistance Slider
-        Label eqLabel = new Label("Équidistance: 0.25m");
-        Slider eqSlider = new Slider(0.05, 2.0, 0.25);
+        eqLabel = new Label("Équidistance: 0.25m");
+        eqSlider = new Slider(0.05, 2.0, 0.25);
         eqSlider.setShowTickMarks(true);
         eqSlider.valueProperty().addListener((obs, oldVal, newVal) -> {
             equidistance = Math.round(newVal.doubleValue() * 20.0) / 20.0; // Round to 0.05
             eqLabel.setText("Équidistance: " + equidistance + "m");
-            refreshContours();
+            if (!isSyncingControls) {
+                refreshContours();
+            }
         });
 
         // Export Buttons
@@ -616,7 +769,7 @@ public class TcgUi extends Application {
         linksScroll.setPrefHeight(250);
         linksScroll.setStyle("-fx-background-color: #fafafa; -fx-background-radius: 5;");
 
-        CheckBox mode3DCb = new CheckBox("🌐 MODE 3D PERSPECTIVE");
+        mode3DCb = new CheckBox("🌐 MODE 3D PERSPECTIVE");
         mode3DCb.setStyle("-fx-font-weight: bold; -fx-text-fill: #2980b9;");
         
         VBox controls3D = new VBox(10);
@@ -636,6 +789,9 @@ public class TcgUi extends Application {
             else { pitch = 0; yaw = 0; roll = 0; }
             redraw();
         });
+        if (btn3D != null) {
+            btn3D.selectedProperty().bindBidirectional(mode3DCb.selectedProperty());
+        }
 
         yawSlider.valueProperty().addListener((obs, old, val) -> { yaw = val.doubleValue(); redraw(); });
         pitchSlider.valueProperty().addListener((obs, old, val) -> { pitch = val.doubleValue(); redraw(); });
@@ -683,8 +839,8 @@ public class TcgUi extends Application {
             if (selectedEntity != val) { // Evite la boucle infinie
                 selectEntity(val);
                 if (val != null) {
-                    double minX = points.stream().mapToDouble(Point::getX).min().orElse(0);
-                    double minY = points.stream().mapToDouble(Point::getY).min().orElse(0);
+                    double minX = spatialIndex.isEmpty() ? points.stream().mapToDouble(Point::getX).min().orElse(0) : spatialIndex.getMinX();
+                    double minY = spatialIndex.isEmpty() ? points.stream().mapToDouble(Point::getY).min().orElse(0) : spatialIndex.getMinY();
                     offsetX = -((val.getX() - minX) * zoom) + (canvas.getWidth()/2);
                     offsetY = -((val.getY() - minY) * zoom) + (canvas.getHeight()/2);
                     redraw();
@@ -695,48 +851,14 @@ public class TcgUi extends Application {
         // Recherche dynamique "Expert" (Supporte les opérateurs z>, z<, x>, y>, code:)
         searchPoint.textProperty().addListener((obs, old, val) -> {
             if (points == null) return;
-            String filter = val.trim().toLowerCase();
-            if (filter.isEmpty()) {
-                pointTable.getItems().setAll(points);
-                return;
-            }
-
-            List<Point> filtered;
             try {
-                if (filter.startsWith("z>") || filter.startsWith("z<")) {
-                    double threshold = Double.parseDouble(filter.substring(2).replace(",", "."));
-                    boolean isGreater = filter.startsWith("z>");
-                    filtered = points.stream().filter(p -> isGreater ? p.getZ() > threshold : p.getZ() < threshold).toList();
-                } else if (filter.startsWith("x>") || filter.startsWith("x<")) {
-                    double threshold = Double.parseDouble(filter.substring(2).replace(",", "."));
-                    boolean isGreater = filter.startsWith("x>");
-                    filtered = points.stream().filter(p -> isGreater ? p.getX() > threshold : p.getX() < threshold).toList();
-                } else if (filter.startsWith("y>") || filter.startsWith("y<")) {
-                    double threshold = Double.parseDouble(filter.substring(2).replace(",", "."));
-                    boolean isGreater = filter.startsWith("y>");
-                    filtered = points.stream().filter(p -> isGreater ? p.getY() > threshold : p.getY() < threshold).toList();
-                } else if (filter.startsWith("code:") || filter.startsWith("c:")) {
-                    String codePart = filter.substring(filter.indexOf(":") + 1);
-                    filtered = points.stream().filter(p -> p.getDescription().toLowerCase().contains(codePart)).toList();
-                } else if (filter.contains(",")) { // Recherche multiple OR
-                    String[] parts = filter.split(",");
-                    filtered = points.stream().filter(p -> {
-                        for (String part : parts) {
-                            String pTrim = part.trim();
-                            if (!pTrim.isEmpty() && (p.getId().toLowerCase().contains(pTrim) || p.getDescription().toLowerCase().contains(pTrim))) return true;
-                        }
-                        return false;
-                    }).toList();
-                } else {
-                    // Recherche standard intelligente
-                    filtered = points.stream()
-                        .filter(p -> p.getId().toLowerCase().contains(filter) || p.getDescription().toLowerCase().contains(filter))
-                        .toList();
-                }
+                List<Point> filtered = PointSearchFilter.filter(points, val);
                 pointTable.getItems().setAll(filtered);
-                statusLabel.setText("Résultats: " + filtered.size() + " points trouvés.");
+                if (val != null && !val.trim().isEmpty()) {
+                    statusLabel.setText("Résultats: " + filtered.size() + " points trouvés.");
+                }
             } catch (Exception e) {
-                // En cas d'erreur de parsing (pendant la frappe), on ne change rien
+                // En cas de saisie partielle invalide (pendant la frappe), on ne change rien
             }
         });
 
@@ -752,6 +874,7 @@ public class TcgUi extends Application {
         btnDelete.setOnAction(e -> {
             Point sel = pointTable.getSelectionModel().getSelectedItem();
             if (sel != null) {
+                pushUndoSnapshot();
                 if (sel.equals(selectedEntity)) {
                     selectEntity(null);
                 }
@@ -762,11 +885,20 @@ public class TcgUi extends Application {
 
         btnApply.setOnAction(e -> {
             Point sel = pointTable.getSelectionModel().getSelectedItem();
-            if (sel != null && !altEdit.getText().isEmpty()) {
+            if (sel != null && !altEdit.getText().isBlank()) {
                 try {
-                    sel.setZ(Double.parseDouble(altEdit.getText()));
+                    double newZ = parseFrenchDouble(altEdit.getText());
+                    pushUndoSnapshot();
+                    sel.setZ(newZ);
                     refreshAfterEdit();
-                } catch (Exception ex) {}
+                    if (statusLabel != null) {
+                        statusLabel.setText(String.format(java.util.Locale.US, "Altitude du point %s mise à jour : %.4f m", sel.getId(), newZ));
+                    }
+                } catch (Exception ex) {
+                    if (statusLabel != null) {
+                        statusLabel.setText("Altitude invalide : " + altEdit.getText());
+                    }
+                }
             }
         });
 
@@ -824,9 +956,9 @@ public class TcgUi extends Application {
         CheckBox mapCb = new CheckBox("Activer Fond de Carte (OSM)");
         mapCb.selectedProperty().addListener((obs, old, val) -> { showMap = val; redraw(); });
 
-        TextField latField = new TextField(String.valueOf(originLat));
-        TextField lonField = new TextField(String.valueOf(originLon));
-        Slider northSlider = new Slider(-180, 180, 0);
+        latField = new TextField(String.valueOf(originLat));
+        lonField = new TextField(String.valueOf(originLon));
+        northSlider = new Slider(-180, 180, 0);
         
         latField.setPromptText("Latitude...");
         lonField.setPromptText("Longitude...");
@@ -835,11 +967,16 @@ public class TcgUi extends Application {
         btnApplyGeo.setMaxWidth(Double.MAX_VALUE);
         btnApplyGeo.setOnAction(e -> {
             try {
-                originLat = Double.parseDouble(latField.getText());
-                originLon = Double.parseDouble(lonField.getText());
+                originLat = parseFrenchDouble(latField.getText());
+                originLon = parseFrenchDouble(lonField.getText());
                 northRotation = northSlider.getValue();
                 redraw();
-            } catch (Exception ex) { statusLabel.setText("Erreur coordonnées"); }
+                if (statusLabel != null) {
+                    statusLabel.setText("Calage géoréférencé appliqué.");
+                }
+            } catch (Exception ex) {
+                statusLabel.setText("Erreur coordonnées (format numérique invalide)");
+            }
         });
 
         geoBox.getChildren().addAll(mapCb, new Label("Lat Origin (0,0):"), latField, 
@@ -903,10 +1040,16 @@ public class TcgUi extends Application {
         statusBar.setPadding(new Insets(10, 15, 10, 15));
         statusBar.setAlignment(Pos.CENTER_LEFT);
         
+        busyIndicator = new ProgressIndicator();
+        busyIndicator.setPrefSize(16, 16);
+        busyIndicator.setMaxSize(16, 16);
+        busyIndicator.setVisible(false);
+        busyIndicator.setManaged(false);
+
         statusLabel = new Label("✨ SYSTÈME PRÊT");
         statusLabel.setStyle("-fx-text-fill: #38bdf8; -fx-font-weight: bold; -fx-font-family: 'Monospaced';");
         
-        statusBar.getChildren().add(statusLabel);
+        statusBar.getChildren().addAll(busyIndicator, statusLabel);
         return statusBar;
     }
 
@@ -1037,8 +1180,11 @@ public class TcgUi extends Application {
     }
 
     private double interpolateZ(double worldX, double worldY) {
-        if (triangles == null) return Double.NaN;
-        for (Triangle t : triangles) {
+        List<Triangle> candidates = (!spatialIndex.isEmpty())
+                ? spatialIndex.queryTriangles(worldX, worldX, worldY, worldY)
+                : triangles;
+        if (candidates == null) return Double.NaN;
+        for (Triangle t : candidates) {
             Point p1 = t.getP1(), p2 = t.getP2(), p3 = t.getP3();
             // Point in triangle test 2D
             double dX = worldX - p3.getX();
@@ -1084,8 +1230,11 @@ public class TcgUi extends Application {
     }
 
     private ContourNode findContourNode(double x, double y, double z) {
-        if (triangles != null) {
-            for (Triangle t : triangles) {
+        List<Triangle> candidates = (!spatialIndex.isEmpty())
+                ? spatialIndex.queryTriangles(x - 0.05, x + 0.05, y - 0.05, y + 0.05)
+                : triangles;
+        if (candidates != null) {
+            for (Triangle t : candidates) {
                 if (isPointOnSegment(x, y, t.getP1(), t.getP2())) return new ContourNode(x, y, z, t.getP1(), t.getP2());
                 if (isPointOnSegment(x, y, t.getP2(), t.getP3())) return new ContourNode(x, y, z, t.getP2(), t.getP3());
                 if (isPointOnSegment(x, y, t.getP3(), t.getP1())) return new ContourNode(x, y, z, t.getP3(), t.getP1());
@@ -1102,20 +1251,35 @@ public class TcgUi extends Application {
     }
 
     private Object findEntityAt(javafx.scene.input.MouseEvent event) {
-        if (points == null) return null;
+        if (points == null || points.isEmpty()) return null;
         double sx = event.getX();
         double sy = event.getY();
         boolean isCtrl = event.isControlDown();
         boolean isShift = event.isShiftDown();
 
-        double minX = points.stream().mapToDouble(Point::getX).min().orElse(0);
-        double minY = points.stream().mapToDouble(Point::getY).min().orElse(0);
+        double minX = spatialIndex.isEmpty() ? points.stream().mapToDouble(Point::getX).min().orElse(0) : spatialIndex.getMinX();
+        double minY = spatialIndex.isEmpty() ? points.stream().mapToDouble(Point::getY).min().orElse(0) : spatialIndex.getMinY();
         double w = canvas.getWidth();
         double h = canvas.getHeight();
 
+        boolean useSpatial = !is3DMode && !spatialIndex.isEmpty();
+        double worldX = (sx - offsetX) / zoom + minX;
+        double worldY = (h - sy - offsetY) / zoom + minY;
+        double tolWorld = 12.0 / Math.max(1e-6, zoom);
+
+        List<ContourSegment> candidateContours = useSpatial
+                ? spatialIndex.queryContours(worldX - tolWorld, worldX + tolWorld, worldY - tolWorld, worldY + tolWorld)
+                : contours;
+        List<Triangle> candidateTriangles = useSpatial
+                ? spatialIndex.queryTriangles(worldX - tolWorld, worldX + tolWorld, worldY - tolWorld, worldY + tolWorld)
+                : triangles;
+        List<Point> candidatePoints = useSpatial
+                ? spatialIndex.queryPoints(worldX - tolWorld, worldX + tolWorld, worldY - tolWorld, worldY + tolWorld)
+                : points;
+
         // 1. FORÇAGE SHIFT : Nœud d'intersection (Extrémité de contour)
-        if (isShift && contours != null) {
-            for (ContourSegment s : contours) {
+        if (isShift && candidateContours != null) {
+            for (ContourSegment s : candidateContours) {
                 double[] p1 = project(s.getX1(), s.getY1(), s.getZ(), minX, minY, zoom, w, h);
                 double[] p2 = project(s.getX2(), s.getY2(), s.getZ(), minX, minY, zoom, w, h);
                 
@@ -1130,8 +1294,8 @@ public class TcgUi extends Application {
         }
 
         // 2. FORÇAGE CTRL : Arête TIN
-        if (isCtrl && triangles != null) {
-            for (Triangle t : triangles) {
+        if (isCtrl && candidateTriangles != null) {
+            for (Triangle t : candidateTriangles) {
                 Object edge = checkEdgeHit(sx, sy, t.getP1(), t.getP2(), minX, minY, zoom, w, h);
                 if (edge != null) return edge;
                 edge = checkEdgeHit(sx, sy, t.getP2(), t.getP3(), minX, minY, zoom, w, h);
@@ -1143,7 +1307,7 @@ public class TcgUi extends Application {
         }
 
         // 3. Priorité aux Points (Rayon 10px)
-        for (Point p : points) {
+        for (Point p : candidatePoints) {
             double[] scr = project(p.getX(), p.getY(), p.getZ(), minX, minY, zoom, w, h);
             double dx = scr[0] - sx;
             double dy = scr[1] - sy;
@@ -1151,8 +1315,8 @@ public class TcgUi extends Application {
         }
         
         // 4. Priorité aux Lignes de Contour (Distance < 5px)
-        if (contours != null) {
-            for (ContourSegment s : contours) {
+        if (candidateContours != null) {
+            for (ContourSegment s : candidateContours) {
                 double[] p1 = project(s.getX1(), s.getY1(), s.getZ(), minX, minY, zoom, w, h);
                 double[] p2 = project(s.getX2(), s.getY2(), s.getZ(), minX, minY, zoom, w, h);
                 
@@ -1172,8 +1336,8 @@ public class TcgUi extends Application {
         }
         
         // 5. Priorité aux Triangles (Faces TIN)
-        if (triangles != null) {
-            for (Triangle t : triangles) {
+        if (candidateTriangles != null) {
+            for (Triangle t : candidateTriangles) {
                 double[] p1 = project(t.getP1().getX(), t.getP1().getY(), t.getP1().getZ(), minX, minY, zoom, w, h);
                 double[] p2 = project(t.getP2().getX(), t.getP2().getY(), t.getP2().getZ(), minX, minY, zoom, w, h);
                 double[] p3 = project(t.getP3().getX(), t.getP3().getY(), t.getP3().getZ(), minX, minY, zoom, w, h);
@@ -1205,67 +1369,108 @@ public class TcgUi extends Application {
 
 
     private void openFile() {
-        javafx.stage.FileChooser fileChooser = new javafx.stage.FileChooser();
-        fileChooser.setTitle("Importer des points topographiques");
-        fileChooser.getExtensionFilters().addAll(
-            new javafx.stage.FileChooser.ExtensionFilter("Formats de points (*.csv, *.txt, *.xyz, *.pts, *.asc, *.dat)", "*.csv", "*.txt", "*.xyz", "*.pts", "*.asc", "*.dat"),
-            new javafx.stage.FileChooser.ExtensionFilter("Fichiers CSV (*.csv)", "*.csv"),
-            new javafx.stage.FileChooser.ExtensionFilter("Fichiers Texte (*.txt)", "*.txt"),
-            new javafx.stage.FileChooser.ExtensionFilter("Fichiers XYZ (*.xyz)", "*.xyz"),
-            new javafx.stage.FileChooser.ExtensionFilter("Tous les fichiers", "*.*")
+        FileChooser fileChooser = createFileChooser(
+            "Importer des points topographiques",
+            null,
+            new FileChooser.ExtensionFilter("Formats de points (*.csv, *.txt, *.xyz, *.pts, *.asc, *.dat)", "*.csv", "*.txt", "*.xyz", "*.pts", "*.asc", "*.dat"),
+            new FileChooser.ExtensionFilter("Fichiers CSV (*.csv)", "*.csv"),
+            new FileChooser.ExtensionFilter("Fichiers Texte (*.txt)", "*.txt"),
+            new FileChooser.ExtensionFilter("Fichiers XYZ (*.xyz)", "*.xyz"),
+            new FileChooser.ExtensionFilter("Tous les fichiers", "*.*")
         );
-        java.io.File file = fileChooser.showOpenDialog(canvas.getScene().getWindow());
+        File file = fileChooser.showOpenDialog(canvas.getScene().getWindow());
         if (file != null) {
+            lastDirectory = file.getParentFile();
             try {
-                points = csvService.readPoints(file.getAbsolutePath());
-                if (statusLabel != null) {
-                    statusLabel.setText("Importé " + points.size() + " points depuis " + file.getName());
+                List<Point> loaded = csvService.readPoints(file.getAbsolutePath());
+                if (loaded.isEmpty()) {
+                    showError("Importation vide", "Aucun point valide n'a été détecté dans le fichier " + file.getName() + ".");
+                    return;
                 }
-                refreshAfterEdit();
-            } catch (Exception ex) { 
+                points = loaded;
+                currentProjectFile = null;
+                descriptionColors.clear();
+                closedLoops.clear();
+                clearUndoRedoHistory();
+                selectEntity(null);
+                refreshAfterEdit("Importé " + points.size() + " points depuis " + file.getName());
+                zoomExtents();
+            } catch (Exception ex) {
+                LOGGER.log(Level.WARNING, "Erreur d'importation CSV: " + file.getAbsolutePath(), ex);
                 if (statusLabel != null) {
                     statusLabel.setText("Erreur d'importation: " + ex.getMessage());
                 }
-                ex.printStackTrace();
+                showError("Erreur d'importation", "Impossible de lire le fichier " + file.getName() + " :\n" + ex.getMessage());
             }
         }
     }
 
     private void refreshAfterEdit() {
-        if (pointTable != null && points != null) {
+        refreshAfterEdit(null);
+    }
+
+    private void refreshAfterEdit(String baseStatusMessage) {
+        if (points == null) {
+            points = new ArrayList<>();
+        }
+        if (pointTable != null) {
             pointTable.getItems().setAll(points);
+            pointTable.refresh();
         }
         groupPointsByDescription();
-        triangles = triangulationService.triangulate(points);
-        refreshContours();
         updateDescriptionLinks();
-        pointTable.refresh();
-        redraw();
+        scheduleTerrainRecalculation(true, baseStatusMessage);
     }
 
     private void refreshData() {
         try {
-            points = csvService.readPoints("points.csv");
+            Path localPoints = Paths.get("points.csv");
+            if (Files.exists(localPoints)) {
+                points = csvService.readPoints(localPoints.toString());
+            } else {
+                try (InputStream sampleStream = getClass().getResourceAsStream("/sample_points.csv")) {
+                    if (sampleStream != null) {
+                        points = csvService.readPoints(sampleStream);
+                    } else {
+                        points = new ArrayList<>();
+                    }
+                }
+            }
             if (pointTable != null) {
                 pointTable.getItems().setAll(points);
             }
             groupPointsByDescription();
-            triangles = triangulationService.triangulate(points);
-            refreshContours();
+            TriangulationService.TriangulationResult triResult = triangulationService.triangulateWithReport(points);
+            triangles = triResult.triangles();
+            contours = contourService.generateContours(triangles, groupedPoints, equidistance);
+            lastInterpolations = new ArrayList<>(contourService.getLastInterpolations());
+            spatialIndex = TopographicSpatialIndex.build(points, triangles, contours);
             updateDescriptionLinks();
-            statusLabel.setText("Données chargées: " + points.size() + " points.");
+            if (statusLabel != null) {
+                if (points.isEmpty()) {
+                    statusLabel.setText("Prêt. Utilisez Fichier > Importer des points pour commencer.");
+                } else if (triResult.duplicateCount() > 0) {
+                    statusLabel.setText("Données chargées: " + points.size() + " points (⚠️ " + triResult.duplicateCount() + " doublon(s) XY ignoré(s) pour le TIN).");
+                } else {
+                    statusLabel.setText("Données chargées: " + points.size() + " points.");
+                }
+            }
         } catch (Exception e) {
-            statusLabel.setText("Erreur: " + e.getMessage());
+            LOGGER.log(Level.WARNING, "Erreur lors du chargement initial", e);
+            points = new ArrayList<>();
+            triangles = new ArrayList<>();
+            contours = new ArrayList<>();
+            lastInterpolations = new ArrayList<>();
+            spatialIndex = TopographicSpatialIndex.empty();
+            if (statusLabel != null) {
+                statusLabel.setText("Prêt (aucun jeu de points chargé par défaut).");
+            }
         }
     }
 
     private void groupPointsByDescription() {
         groupedPoints.clear();
-        for (Point p : points) {
-            groupedPoints.computeIfAbsent(p.getDescription(), k -> new java.util.ArrayList<>()).add(p);
-        }
-        // Tri de chaque groupe par ID pour un tracé logique
-        groupedPoints.values().forEach(list -> list.sort(java.util.Comparator.comparing(Point::getId)));
+        groupedPoints.putAll(PointSearchFilter.groupByDescription(points));
     }
 
     private void updateDescriptionLinks() {
@@ -1285,13 +1490,15 @@ public class TcgUi extends Application {
             
             CheckBox cb = new CheckBox(desc);
             cb.setStyle("-fx-text-fill: #333; -fx-font-weight: bold;");
+            cb.setSelected(descriptionColors.containsKey(desc));
             
-            ColorPicker cp = new ColorPicker(Color.web("#27ae60"));
+            ColorPicker cp = new ColorPicker(descriptionColors.getOrDefault(desc, Color.web("#27ae60")));
             cp.getStyleClass().add(ColorPicker.STYLE_CLASS_BUTTON);
             cp.setPrefWidth(40);
 
             CheckBox loopCb = new CheckBox("Loop");
             loopCb.setTooltip(new Tooltip("Fermer le contour"));
+            loopCb.setSelected(closedLoops.contains(desc));
             
             cb.selectedProperty().addListener((obs, oldVal, newVal) -> {
                 if (newVal) descriptionColors.put(desc, cp.getValue());
@@ -1329,9 +1536,81 @@ public class TcgUi extends Application {
     }
 
     private void refreshContours() {
-        if (triangles != null) {
-            contours = contourService.generateContours(triangles, groupedPoints, equidistance);
+        scheduleTerrainRecalculation(false, null);
+    }
+
+    private void scheduleTerrainRecalculation(boolean recomputeTin, String baseStatusMessage) {
+        final long version = calculationVersion.incrementAndGet();
+        final List<Point> pointsSnapshot = points != null ? copyPoints(points) : new ArrayList<>();
+        final List<Triangle> existingTriangles = triangles != null ? new ArrayList<>(triangles) : new ArrayList<>();
+        final java.util.Map<String, List<Point>> linksSnapshot = new java.util.HashMap<>();
+        groupedPoints.forEach((k, v) -> linksSnapshot.put(k, new ArrayList<>(v)));
+        final double interval = equidistance;
+
+        setBusy(true, recomputeTin ? "Calcul du TIN et des courbes..." : "Génération des courbes de niveau...");
+
+        Task<TerrainComputationResult> task = new Task<>() {
+            @Override
+            protected TerrainComputationResult call() {
+                List<Triangle> computedTriangles = existingTriangles;
+                int duplicateCount = 0;
+                if (recomputeTin) {
+                    TriangulationService.TriangulationResult res = triangulationService.triangulateWithReport(pointsSnapshot);
+                    computedTriangles = res.triangles();
+                    duplicateCount = res.duplicateCount();
+                }
+                List<ContourSegment> computedContours = contourService.generateContours(computedTriangles, linksSnapshot, interval);
+                List<InterpolationRecord> computedInterpolations = new ArrayList<>(contourService.getLastInterpolations());
+                TopographicSpatialIndex index = TopographicSpatialIndex.build(pointsSnapshot, computedTriangles, computedContours);
+                return new TerrainComputationResult(version, computedTriangles, computedContours, computedInterpolations, index, duplicateCount);
+            }
+        };
+
+        task.setOnSucceeded(e -> {
+            TerrainComputationResult res = task.getValue();
+            if (res.version() != calculationVersion.get()) {
+                return; // Un calcul plus récent a été lancé
+            }
+            triangles = res.triangles();
+            contours = res.contours();
+            lastInterpolations = res.interpolations();
+            spatialIndex = res.spatialIndex();
+            setBusy(false, null);
             redraw();
+
+            if (statusLabel != null) {
+                if (baseStatusMessage != null && res.duplicateCount() > 0) {
+                    statusLabel.setText(baseStatusMessage + " | ⚠️ " + res.duplicateCount() + " doublon(s) XY ignoré(s) pour le TIN.");
+                } else if (baseStatusMessage != null) {
+                    statusLabel.setText(baseStatusMessage);
+                } else if (res.duplicateCount() > 0) {
+                    statusLabel.setText("⚠️ " + res.duplicateCount() + " doublon(s) XY détecté(s) et ignoré(s) pour le TIN.");
+                }
+            }
+        });
+
+        task.setOnFailed(e -> {
+            if (version != calculationVersion.get()) {
+                return;
+            }
+            setBusy(false, null);
+            Throwable ex = task.getException();
+            LOGGER.log(Level.SEVERE, "Erreur lors du calcul topographique asynchrone", ex);
+            if (statusLabel != null && ex != null) {
+                statusLabel.setText("Erreur calcul : " + ex.getMessage());
+            }
+        });
+
+        processingExecutor.submit(task);
+    }
+
+    private void setBusy(boolean busy, String message) {
+        if (busyIndicator != null) {
+            busyIndicator.setVisible(busy);
+            busyIndicator.setManaged(busy);
+        }
+        if (busy && message != null && statusLabel != null) {
+            statusLabel.setText(message);
         }
     }
 
@@ -1371,16 +1650,21 @@ public class TcgUi extends Application {
     }
 
     private void redraw() {
-        if (points == null || canvas == null) return;
+        if (canvas == null) return;
 
         double w = canvas.getWidth();
         double h = canvas.getHeight();
         GraphicsContext gc = canvas.getGraphicsContext2D();
+        gc.clearRect(0, 0, w, h);
+
+        if (points == null || points.isEmpty()) {
+            drawGrid(gc, w, h);
+            return;
+        }
 
         double minX = points.stream().mapToDouble(Point::getX).min().orElse(0);
         double minY = points.stream().mapToDouble(Point::getY).min().orElse(0);
 
-        gc.clearRect(0, 0, w, h);
         if (showMap && !is3DMode) drawMapBackground(gc, w, h, minX, minY);
         
         drawGrid(gc, w, h);
@@ -1421,6 +1705,7 @@ public class TcgUi extends Application {
         // Courbes de niveau
         java.util.Map<Double, double[]> lastLabelPos = new java.util.HashMap<>();
         
+        if (contours != null) {
         for (ContourSegment s : contours) {
             if ((!showMajorContours && s.isMajor()) || (!showMinorContours && !s.isMajor())) {
                 continue;
@@ -1479,10 +1764,11 @@ public class TcgUi extends Application {
                 }
             }
         }
+        }
         gc.setLineWidth(1.0);
 
         // Cotes d'implantation (Expert - OPTIMISÉ)
-        if (showInterpolationCotes && contourService != null) {
+        if (showInterpolationCotes && lastInterpolations != null) {
             double adaptiveFontSize = 4 + (zoom / 20.0);
             if (adaptiveFontSize >= 4) { // Seuil abaissé à 4 pour plus de visibilité
                 if (adaptiveFontSize > 8.5) adaptiveFontSize = 8.5;
@@ -1491,7 +1777,7 @@ public class TcgUi extends Application {
                 
                 double dotSize = Math.max(1.5, Math.min(3, zoom / 30.0));
 
-                for (InterpolationRecord r : contourService.getLastInterpolations()) {
+                for (InterpolationRecord r : lastInterpolations) {
                     if ("✅ PASSANT".equals(r.getStatus()) && r.getInterX() != null) {
                         double dLow = r.getDistFromP1();
                         double dHigh = r.getTotalDist() - dLow;
@@ -1879,56 +2165,131 @@ public class TcgUi extends Application {
     }
 
     private void exportPdf() {
+        if (points == null || points.isEmpty()) {
+            showError("Export PDF impossible", "Veuillez importer des points avant d'exporter en PDF.");
+            return;
+        }
         if (showExportSettingsDialog("Configuration PDF Haute Précision")) {
+            FileChooser chooser = createFileChooser(
+                "Exporter le plan topographique PDF",
+                "plan_topo.pdf",
+                new FileChooser.ExtensionFilter("Document PDF (*.pdf)", "*.pdf")
+            );
+            File dest = chooser.showSaveDialog(canvas.getScene().getWindow());
+            if (dest == null) return;
+            lastDirectory = dest.getParentFile();
             try {
                 pdfExportService.exportToPdf(points, contours, triangles, groupedPoints, descriptionColors, 
-                        closedLoops, "plan_topo.pdf", exportScale, showAltitudes, showDescriptions, showPointIds,
+                        closedLoops, dest.getAbsolutePath(), exportScale, showAltitudes, showDescriptions, showPointIds,
                         exportShowGrid, exportCenterData, exportShowGrads, showShading, shadingPalette, (float)shadingOpacity,
                         projectTitle, surveyorName,
                         exportPaperSize, exportLandscape, exportWatermark, exportCoordSystem,
-                        showInterpolationCotes, contourService.getLastInterpolations(),
+                        showInterpolationCotes, lastInterpolations,
                         equidistance, exportShowTin, (float)tinLineOpacity);
-                statusLabel.setText("Document PDF Professionnel généré.");
-            } catch (IOException e) {
+                statusLabel.setText("Document PDF généré : " + dest.getName());
+                showInfo("Export PDF réussi", "Le plan PDF a été enregistré dans :\n" + dest.getAbsolutePath());
+            } catch (Exception e) {
+                LOGGER.log(Level.SEVERE, "Erreur lors de l'export PDF", e);
                 statusLabel.setText("Erreur PDF: " + e.getMessage());
+                showError("Erreur d'export PDF", e.getMessage());
             }
         }
     }
 
     private void exportDxf() {
+        if (points == null || points.isEmpty()) {
+            showError("Export DXF impossible", "Veuillez importer des points avant d'exporter en DXF.");
+            return;
+        }
         if (showExportSettingsDialog("Configuration DXF")) {
+            FileChooser chooser = createFileChooser(
+                "Exporter le plan DXF (AutoCAD)",
+                "plan_topo.dxf",
+                new FileChooser.ExtensionFilter("Fichier DXF (*.dxf)", "*.dxf")
+            );
+            File dest = chooser.showSaveDialog(canvas.getScene().getWindow());
+            if (dest == null) return;
+            lastDirectory = dest.getParentFile();
             try {
-                dxfExportService.export(points, contours, groupedPoints, "plan_topo.dxf");
-                statusLabel.setText("Plan DXF exporté avec succès.");
-            } catch (IOException e) {
+                dxfExportService.export(points, contours, triangles, groupedPoints, closedLoops, exportShowTin, dest.getAbsolutePath());
+                statusLabel.setText("Plan DXF exporté : " + dest.getName());
+                showInfo("Export DXF réussi", "Le fichier DXF a été enregistré dans :\n" + dest.getAbsolutePath());
+            } catch (Exception e) {
+                LOGGER.log(Level.SEVERE, "Erreur lors de l'export DXF", e);
                 statusLabel.setText("Erreur DXF: " + e.getMessage());
+                showError("Erreur d'export DXF", e.getMessage());
             }
         }
     }
 
     private void exportInterpolationTable() {
-        java.util.List<org.elge.spaceup.model.InterpolationRecord> records = contourService.getLastInterpolations();
-        if (records.isEmpty()) {
+        java.util.List<org.elge.spaceup.model.InterpolationRecord> records = lastInterpolations != null
+                ? new ArrayList<>(lastInterpolations)
+                : new ArrayList<>();
+        if (records == null || records.isEmpty()) {
             statusLabel.setText("Aucune donnée d'interpolation. Générez les courbes d'abord.");
+            showError("Carnet d'interpolation vide", "Aucune donnée d'interpolation disponible. Chargez des points et générez les courbes d'abord.");
             return;
         }
 
+        FileChooser chooser = createFileChooser(
+            "Exporter le carnet d'interpolation PDF",
+            "carnet_report_expert.pdf",
+            new FileChooser.ExtensionFilter("Document PDF (*.pdf)", "*.pdf")
+        );
+        File dest = chooser.showSaveDialog(canvas.getScene().getWindow());
+        if (dest == null) return;
+        lastDirectory = dest.getParentFile();
+
         // Tri "Guide de Marche" : Par Station (p1Id) puis par visée (p2Id)
         records.sort(java.util.Comparator
-                .comparing(org.elge.spaceup.model.InterpolationRecord::getP1Id)
-                .thenComparing(org.elge.spaceup.model.InterpolationRecord::getP2Id)
-                .thenComparing(org.elge.spaceup.model.InterpolationRecord::getzContour));
+                .comparing(org.elge.spaceup.model.InterpolationRecord::getP1Id, java.util.Comparator.nullsFirst(String::compareTo))
+                .thenComparing(org.elge.spaceup.model.InterpolationRecord::getP2Id, java.util.Comparator.nullsFirst(String::compareTo))
+                .thenComparingDouble(org.elge.spaceup.model.InterpolationRecord::getzContour));
 
         try {
-            String fileName = "carnet_report_expert.pdf";
-            pdfExportService.exportInterpolationToPdf(records, fileName, projectTitle);
+            pdfExportService.exportInterpolationToPdf(records, dest.getAbsolutePath(), projectTitle);
             
-            statusLabel.setText(String.format("Carnet PDF généré: %d arêtes traitées.", records.stream().map(org.elge.spaceup.model.InterpolationRecord::getEdgeId).distinct().count()));
+            statusLabel.setText(String.format("Carnet PDF généré (%d arêtes) : %s",
+                    records.stream().map(org.elge.spaceup.model.InterpolationRecord::getEdgeId).distinct().count(),
+                    dest.getName()));
             if (java.awt.Desktop.isDesktopSupported()) {
-                java.awt.Desktop.getDesktop().open(new java.io.File(fileName));
+                java.awt.Desktop.getDesktop().open(dest);
             }
-        } catch (java.io.IOException e) {
+        } catch (Exception e) {
+            LOGGER.log(Level.SEVERE, "Erreur d'export du carnet PDF", e);
             statusLabel.setText("Erreur d'export PDF : " + e.getMessage());
+            showError("Erreur d'export du carnet PDF", e.getMessage());
+        }
+    }
+
+    private void exportPointsCsv() {
+        if (points == null || points.isEmpty()) {
+            showError("Export CSV impossible", "Aucun point à exporter.");
+            return;
+        }
+        FileChooser chooser = createFileChooser(
+            "Exporter les points topographiques (CSV)",
+            "points_export.csv",
+            new FileChooser.ExtensionFilter("Fichier CSV (*.csv)", "*.csv")
+        );
+        File dest = chooser.showSaveDialog(canvas.getScene().getWindow());
+        if (dest == null) return;
+        lastDirectory = dest.getParentFile();
+        try {
+            List<String> lines = new ArrayList<>(points.size() + 1);
+            lines.add("ID,X,Y,Z,Description");
+            for (Point p : points) {
+                String id = p.getId() != null ? p.getId().replace(",", " ") : "";
+                String desc = p.getDescription() != null ? p.getDescription().replace(",", " ") : "";
+                lines.add(String.format(java.util.Locale.US, "%s,%.4f,%.4f,%.4f,%s", id, p.getX(), p.getY(), p.getZ(), desc));
+            }
+            Files.write(dest.toPath(), lines, java.nio.charset.StandardCharsets.UTF_8);
+            statusLabel.setText("Points exportés en CSV : " + dest.getName());
+            showInfo("Export CSV réussi", points.size() + " points exportés dans :\n" + dest.getAbsolutePath());
+        } catch (Exception e) {
+            LOGGER.log(Level.SEVERE, "Erreur d'export CSV", e);
+            showError("Erreur d'export CSV", e.getMessage());
         }
     }
 
@@ -2063,7 +2424,9 @@ public class TcgUi extends Application {
         tileLoader.submit(() -> {
             try {
                 HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
-                conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) TCG-Topography-Expert/1.0");
+                conn.setConnectTimeout(5000);
+                conn.setReadTimeout(5000);
+                conn.setRequestProperty("User-Agent", "TCG-Topographic-Generator/" + APP_VERSION);
                 conn.connect();
                 
                 if (conn.getResponseCode() == 200) {
@@ -2074,11 +2437,497 @@ public class TcgUi extends Application {
                     }
                 }
             } catch (Exception e) {
-                // Silently fail for tiles
+                LOGGER.log(Level.FINE, "Tuile OSM indisponible: " + url, e);
             } finally {
                 loadingTiles.remove(url);
             }
         });
+    }
+
+    private void zoomExtents() {
+        if (points == null || points.isEmpty() || canvas == null) return;
+        double w = canvas.getWidth() > 0 ? canvas.getWidth() : 800;
+        double h = canvas.getHeight() > 0 ? canvas.getHeight() : 600;
+        double minX = points.stream().mapToDouble(Point::getX).min().orElse(0);
+        double maxX = points.stream().mapToDouble(Point::getX).max().orElse(0);
+        double minY = points.stream().mapToDouble(Point::getY).min().orElse(0);
+        double maxY = points.stream().mapToDouble(Point::getY).max().orElse(0);
+        double spanX = Math.max(1e-3, maxX - minX);
+        double spanY = Math.max(1e-3, maxY - minY);
+        double pad = 30;
+        double scaleX = (w - pad * 2) / spanX;
+        double scaleY = (h - pad * 2) / spanY;
+        zoom = Math.max(0.01, Math.min(scaleX, scaleY));
+        offsetX = (w - spanX * zoom) / 2.0;
+        offsetY = (h - spanY * zoom) / 2.0;
+        redraw();
+    }
+
+    private void saveProject() {
+        if (points == null || points.isEmpty()) {
+            showError("Enregistrement impossible", "Aucun point chargé dans le projet.");
+            return;
+        }
+        File target = currentProjectFile;
+        if (target == null) {
+            FileChooser chooser = createFileChooser(
+                "Enregistrer le projet topographique",
+                "projet_topo.tcg.json",
+                new FileChooser.ExtensionFilter("Projet TCG (*.tcg.json, *.json)", "*.tcg.json", "*.json")
+            );
+            target = chooser.showSaveDialog(canvas.getScene().getWindow());
+            if (target == null) return;
+        }
+        lastDirectory = target.getParentFile();
+        try {
+            Project project = new Project(projectTitle);
+            project.loadPoints(points);
+            if (triangles != null) project.setTriangles(triangles);
+            if (contours != null) project.setContours(contours);
+            if (lastInterpolations != null) {
+                project.setInterpolations(lastInterpolations);
+            }
+
+            java.util.Map<String, String> colorHex = new java.util.HashMap<>();
+            descriptionColors.forEach((k, v) -> colorHex.put(k, String.format(java.util.Locale.US, "#%02X%02X%02X",
+                    Math.round(v.getRed() * 255),
+                    Math.round(v.getGreen() * 255),
+                    Math.round(v.getBlue() * 255))));
+            project.setLinkColorHexMap(colorHex);
+            project.setClosedLoops(closedLoops);
+
+            ProjectMetadata meta = project.getMetadata();
+            meta.setSurveyorName(surveyorName);
+            meta.setCoordinateSystem(exportCoordSystem);
+            meta.setScale(exportScale);
+            meta.setPaperSize(exportPaperSize);
+            meta.setLandscape(exportLandscape);
+            meta.setEquidistance(equidistance);
+            meta.setWatermark(exportWatermark);
+            meta.setOriginLat(originLat);
+            meta.setOriginLon(originLon);
+            meta.setNorthRotation(northRotation);
+
+            projectMapper.writeValue(target, project);
+            currentProjectFile = target;
+            if (primaryStageRef != null) {
+                primaryStageRef.setTitle("TG - Topographic Generator PRO v" + APP_VERSION + " - " + target.getName());
+            }
+            statusLabel.setText("Projet enregistré : " + target.getName());
+        } catch (Exception e) {
+            LOGGER.log(Level.SEVERE, "Erreur lors de la sauvegarde du projet", e);
+            showError("Erreur d'enregistrement", "Impossible d'enregistrer le projet :\n" + e.getMessage());
+        }
+    }
+
+    private void openProject() {
+        FileChooser chooser = createFileChooser(
+            "Ouvrir un projet topographique",
+            null,
+            new FileChooser.ExtensionFilter("Projet TCG (*.tcg.json, *.json)", "*.tcg.json", "*.json")
+        );
+        File file = chooser.showOpenDialog(canvas.getScene().getWindow());
+        if (file == null) return;
+        lastDirectory = file.getParentFile();
+        try {
+            Project project = projectMapper.readValue(file, Project.class);
+            points = project.getPoints() != null ? new ArrayList<>(project.getPoints()) : new ArrayList<>();
+            projectTitle = project.getName() != null ? project.getName() : "PLAN TOPOGRAPHIQUE";
+
+            ProjectMetadata meta = project.getMetadata();
+            if (meta != null) {
+                if (meta.getSurveyorName() != null) surveyorName = meta.getSurveyorName();
+                if (meta.getCoordinateSystem() != null) exportCoordSystem = meta.getCoordinateSystem();
+                if (meta.getScale() > 0) exportScale = meta.getScale();
+                if (meta.getPaperSize() != null) exportPaperSize = meta.getPaperSize();
+                exportLandscape = meta.isLandscape();
+                if (meta.getEquidistance() > 0) equidistance = meta.getEquidistance();
+                exportWatermark = meta.getWatermark() != null ? meta.getWatermark() : "";
+                originLat = meta.getOriginLat();
+                originLon = meta.getOriginLon();
+                northRotation = meta.getNorthRotation();
+            }
+
+            descriptionColors.clear();
+            if (project.getLinkColorHexMap() != null) {
+                project.getLinkColorHexMap().forEach((k, hex) -> {
+                    try {
+                        descriptionColors.put(k, Color.web(hex));
+                    } catch (Exception ignored) {}
+                });
+            }
+            closedLoops.clear();
+            if (project.getClosedLoops() != null) {
+                closedLoops.addAll(project.getClosedLoops());
+            }
+
+            currentProjectFile = file;
+            clearUndoRedoHistory();
+            syncControlsFromState();
+            selectEntity(null);
+            refreshAfterEdit();
+            zoomExtents();
+            if (primaryStageRef != null) {
+                primaryStageRef.setTitle("TG - Topographic Generator PRO v" + APP_VERSION + " - " + file.getName());
+            }
+            statusLabel.setText("Projet ouvert : " + file.getName() + " (" + points.size() + " points)");
+        } catch (Exception e) {
+            LOGGER.log(Level.SEVERE, "Erreur lors de l'ouverture du projet", e);
+            showError("Erreur d'ouverture", "Impossible d'ouvrir le projet :\n" + e.getMessage());
+        }
+    }
+
+    private void syncControlsFromState() {
+        isSyncingControls = true;
+        try {
+            if (eqSlider != null) {
+                double clamped = Math.max(eqSlider.getMin(), Math.min(eqSlider.getMax(), equidistance));
+                eqSlider.setValue(clamped);
+            }
+            if (eqLabel != null) {
+                eqLabel.setText("Équidistance: " + equidistance + "m");
+            }
+            if (latField != null) {
+                latField.setText(String.valueOf(originLat));
+            }
+            if (lonField != null) {
+                lonField.setText(String.valueOf(originLon));
+            }
+            if (northSlider != null) {
+                northSlider.setValue(northRotation);
+            }
+        } finally {
+            isSyncingControls = false;
+        }
+    }
+
+    private double parseFrenchDouble(String raw) {
+        if (raw == null || raw.isBlank()) {
+            throw new IllegalArgumentException("Valeur vide");
+        }
+        String normalized = raw.trim().replace(",", ".");
+        double value = Double.parseDouble(normalized);
+        if (!Double.isFinite(value)) {
+            throw new IllegalArgumentException("Valeur non finie");
+        }
+        return value;
+    }
+
+    private void pushUndoSnapshot() {
+        if (points == null) return;
+        if (undoStack.size() >= MAX_UNDO_HISTORY) {
+            undoStack.removeLast();
+        }
+        undoStack.push(copyPoints(points));
+        redoStack.clear();
+        updateUndoRedoMenuItems();
+    }
+
+    private void clearUndoRedoHistory() {
+        undoStack.clear();
+        redoStack.clear();
+        updateUndoRedoMenuItems();
+    }
+
+    private void undo() {
+        if (undoStack.isEmpty()) return;
+        redoStack.push(copyPoints(points));
+        points = undoStack.pop();
+        selectEntity(null);
+        refreshAfterEdit();
+        updateUndoRedoMenuItems();
+        if (statusLabel != null) {
+            statusLabel.setText("Action annulée.");
+        }
+    }
+
+    private void redo() {
+        if (redoStack.isEmpty()) return;
+        undoStack.push(copyPoints(points));
+        points = redoStack.pop();
+        selectEntity(null);
+        refreshAfterEdit();
+        updateUndoRedoMenuItems();
+        if (statusLabel != null) {
+            statusLabel.setText("Action rétablie.");
+        }
+    }
+
+    private void updateUndoRedoMenuItems() {
+        if (undoItem != null) undoItem.setDisable(undoStack.isEmpty());
+        if (redoItem != null) redoItem.setDisable(redoStack.isEmpty());
+    }
+
+    private List<Point> copyPoints(List<Point> source) {
+        List<Point> copy = new ArrayList<>();
+        if (source == null) return copy;
+        for (Point p : source) {
+            copy.add(new Point(p.getId(), p.getX(), p.getY(), p.getZ(), p.getDescription()));
+        }
+        return copy;
+    }
+
+    private void toggleSidebar(boolean visible) {
+        if (mainSplitPane == null || sidebarPane == null) return;
+        if (visible) {
+            if (!mainSplitPane.getItems().contains(sidebarPane)) {
+                mainSplitPane.getItems().add(sidebarPane);
+                mainSplitPane.setDividerPositions(0.75);
+            }
+        } else {
+            mainSplitPane.getItems().remove(sidebarPane);
+        }
+        if (sidebarMenuItem != null && sidebarMenuItem.isSelected() != visible) {
+            sidebarMenuItem.setSelected(visible);
+        }
+    }
+
+    private FileChooser createFileChooser(String title, String initialFileName, FileChooser.ExtensionFilter... filters) {
+        FileChooser chooser = new FileChooser();
+        chooser.setTitle(title);
+        if (initialFileName != null) {
+            chooser.setInitialFileName(initialFileName);
+        }
+        if (lastDirectory != null && lastDirectory.isDirectory()) {
+            chooser.setInitialDirectory(lastDirectory);
+        } else {
+            File userHome = new File(System.getProperty("user.home"));
+            if (userHome.isDirectory()) {
+                chooser.setInitialDirectory(userHome);
+            }
+        }
+        if (filters != null && filters.length > 0) {
+            chooser.getExtensionFilters().addAll(filters);
+        }
+        return chooser;
+    }
+
+    private void showUserGuide() {
+        showInfo("Guide de l'utilisateur",
+            "1. Importez un fichier de points (CSV, TXT, XYZ) via Fichier > Importer.\n" +
+            "2. Ajustez l'équidistance, l'ombrage et les liaisons par code dans la palette latérale.\n" +
+            "3. Navigation : Molette pour zoomer, clic droit (ou outil Panoramique) pour déplacer, Ctrl+E pour Zoom Étendu.\n" +
+            "4. Sélection : Clic pour inspecter un point/courbe/triangle, Ctrl+Clic pour une arête TIN, Shift+Clic pour un nœud de contour.\n" +
+            "5. Exportez vos plans en PDF haute précision, DXF AutoCAD ou carnet d'interpolation.");
+    }
+
+    private void showAboutDialog() {
+        showInfo("À propos de Topographic Generator PRO",
+            "Topographic Generator PRO (Point-Courbe-Altitude)\n" +
+            "Version : " + APP_VERSION + "\n" +
+            "Triangulation de Delaunay (JTS), courbes de niveau, vue 3D, export PDF (PDFBox) et DXF.\n" +
+            "Logs applicatifs : " + Paths.get(System.getProperty("user.home"), ".spaceup", "logs"));
+    }
+
+    private void showError(String title, String message) {
+        Alert alert = new Alert(Alert.AlertType.ERROR);
+        if (primaryStageRef != null) alert.initOwner(primaryStageRef);
+        alert.setTitle(title);
+        alert.setHeaderText(null);
+        alert.setContentText(message);
+        alert.showAndWait();
+    }
+
+    private void showInfo(String title, String message) {
+        Alert alert = new Alert(Alert.AlertType.INFORMATION);
+        if (primaryStageRef != null) alert.initOwner(primaryStageRef);
+        alert.setTitle(title);
+        alert.setHeaderText(null);
+        alert.setContentText(message);
+        alert.showAndWait();
+    }
+
+    private void checkForUpdates() {
+        UpdateService.UpdateConfig config = updateService.loadConfig();
+        if (!config.isConfigured()) {
+            if (!showUpdateSettingsDialog()) {
+                return;
+            }
+        }
+
+        setBusy(true, "Vérification des mises à jour...");
+        Task<UpdateService.UpdateInfo> checkTask = new Task<>() {
+            @Override
+            protected UpdateService.UpdateInfo call() throws Exception {
+                return updateService.checkForUpdate(APP_VERSION);
+            }
+        };
+
+        checkTask.setOnSucceeded(e -> {
+            setBusy(false, null);
+            UpdateService.UpdateInfo info = checkTask.getValue();
+            if (info.updateAvailable()) {
+                statusLabel.setText("Nouvelle version disponible : v" + info.version());
+                showUpdateAvailableDialog(info);
+            } else {
+                statusLabel.setText("Application à jour (v" + APP_VERSION + ").");
+                showInfo("Aucune mise à jour",
+                        "Vous utilisez déjà la dernière version disponible (v" + APP_VERSION + ").\n" +
+                        "Dernière release détectée : v" + info.version());
+            }
+        });
+
+        checkTask.setOnFailed(e -> {
+            setBusy(false, null);
+            Throwable ex = checkTask.getException();
+            LOGGER.log(Level.WARNING, "Échec de vérification des mises à jour", ex);
+            statusLabel.setText("Vérification mise à jour impossible.");
+            showError("Erreur de mise à jour",
+                    "Impossible de vérifier les mises à jour :\n" + (ex != null ? ex.getMessage() : "Erreur inconnue"));
+        });
+
+        processingExecutor.submit(checkTask);
+    }
+
+    private boolean showUpdateSettingsDialog() {
+        UpdateService.UpdateConfig current = updateService.loadConfig();
+        Stage dialog = new Stage();
+        if (primaryStageRef != null) dialog.initOwner(primaryStageRef);
+        dialog.initModality(javafx.stage.Modality.APPLICATION_MODAL);
+        dialog.setTitle("Configuration des mises à jour");
+
+        VBox layout = new VBox(12);
+        layout.setPadding(new Insets(20));
+        layout.setStyle("-fx-background-color: #ffffff; -fx-font-family: 'Segoe UI';");
+
+        Label title = new Label("Source des mises à jour automatiques");
+        title.setStyle("-fx-font-size: 15px; -fx-font-weight: bold;");
+
+        TextField repoField = new TextField(current.githubRepo());
+        repoField.setPromptText("Ex: mon-org/Point-Courbe-altitude (GitHub Releases)");
+
+        TextField manifestField = new TextField(current.manifestUrl());
+        manifestField.setPromptText("Ou URL JSON manifest personnalisée (optionnel)");
+
+        Label hint = new Label("Priorité à l'URL manifest si renseignée, sinon GitHub Releases (/releases/latest).");
+        hint.setStyle("-fx-text-fill: #64748b; -fx-font-size: 11px;");
+        hint.setWrapText(true);
+
+        Button btnSaveCfg = new Button("Enregistrer");
+        btnSaveCfg.setMaxWidth(Double.MAX_VALUE);
+        btnSaveCfg.setStyle("-fx-background-color: #0ea5e9; -fx-text-fill: white; -fx-font-weight: bold;");
+
+        final boolean[] saved = {false};
+        btnSaveCfg.setOnAction(ev -> {
+            UpdateService.UpdateConfig next = new UpdateService.UpdateConfig(repoField.getText(), manifestField.getText());
+            if (!next.isConfigured()) {
+                showError("Configuration invalide", "Veuillez saisir un dépôt GitHub au format 'owner/repo' ou une URL manifest.");
+                return;
+            }
+            try {
+                updateService.saveConfig(next);
+                saved[0] = true;
+                dialog.close();
+            } catch (IOException ex) {
+                showError("Erreur", "Impossible d'enregistrer la configuration : " + ex.getMessage());
+            }
+        });
+
+        layout.getChildren().addAll(
+                title,
+                new Label("Dépôt GitHub (owner/repo) :"), repoField,
+                new Label("URL Manifest JSON (optionnel) :"), manifestField,
+                hint,
+                btnSaveCfg
+        );
+        dialog.setScene(new Scene(layout, 440, 290));
+        dialog.showAndWait();
+        return saved[0];
+    }
+
+    private void showUpdateAvailableDialog(UpdateService.UpdateInfo info) {
+        Stage dialog = new Stage();
+        if (primaryStageRef != null) dialog.initOwner(primaryStageRef);
+        dialog.initModality(javafx.stage.Modality.APPLICATION_MODAL);
+        dialog.setTitle("Mise à jour disponible - v" + info.version());
+
+        VBox layout = new VBox(12);
+        layout.setPadding(new Insets(20));
+        layout.setStyle("-fx-background-color: #ffffff; -fx-font-family: 'Segoe UI';");
+
+        Label header = new Label("Nouvelle version disponible : v" + info.version() + " (actuelle : v" + APP_VERSION + ")");
+        header.setStyle("-fx-font-size: 14px; -fx-font-weight: bold; -fx-text-fill: #0f172a;");
+
+        TextArea notesArea = new TextArea(info.notes() != null && !info.notes().isBlank()
+                ? info.notes()
+                : "Aucune note de version fournie.");
+        notesArea.setEditable(false);
+        notesArea.setWrapText(true);
+        notesArea.setPrefHeight(140);
+
+        ProgressBar progressBar = new ProgressBar(0);
+        progressBar.setMaxWidth(Double.MAX_VALUE);
+        progressBar.setVisible(false);
+        progressBar.setManaged(false);
+
+        Label progressLbl = new Label();
+        progressLbl.setVisible(false);
+        progressLbl.setManaged(false);
+
+        Button btnInstall = new Button("Télécharger et installer automatiquement");
+        btnInstall.setMaxWidth(Double.MAX_VALUE);
+        btnInstall.setStyle("-fx-background-color: #2ecc71; -fx-text-fill: white; -fx-font-weight: bold; -fx-cursor: hand;");
+
+        Button btnOpenWeb = new Button("Ouvrir la page de release");
+        btnOpenWeb.setMaxWidth(Double.MAX_VALUE);
+        btnOpenWeb.setOnAction(ev -> {
+            if (java.awt.Desktop.isDesktopSupported() && info.releasePageUrl() != null && !info.releasePageUrl().isBlank()) {
+                try {
+                    java.awt.Desktop.getDesktop().browse(java.net.URI.create(info.releasePageUrl()));
+                } catch (Exception ex) {
+                    showError("Navigateur indisponible", ex.getMessage());
+                }
+            }
+        });
+
+        btnInstall.setOnAction(ev -> {
+            if (info.downloadUrl() == null || info.downloadUrl().isBlank()) {
+                showError("Téléchargement impossible", "Aucun fichier installable trouvé dans cette release.");
+                return;
+            }
+            btnInstall.setDisable(true);
+            progressBar.setVisible(true);
+            progressBar.setManaged(true);
+            progressLbl.setVisible(true);
+            progressLbl.setManaged(true);
+            progressLbl.setText("Téléchargement en cours...");
+
+            Task<Boolean> downloadTask = new Task<>() {
+                @Override
+                protected Boolean call() throws Exception {
+                    Path downloaded = updateService.downloadUpdate(info.downloadUrl(), pct ->
+                            javafx.application.Platform.runLater(() -> progressBar.setProgress(pct)));
+                    javafx.application.Platform.runLater(() -> progressLbl.setText("Application de la mise à jour..."));
+                    return updateService.applyDownloadedUpdate(downloaded);
+                }
+            };
+
+            downloadTask.setOnSucceeded(done -> {
+                boolean shouldRestart = Boolean.TRUE.equals(downloadTask.getValue());
+                if (shouldRestart) {
+                    dialog.close();
+                    shutdownResources();
+                    javafx.application.Platform.exit();
+                } else {
+                    progressLbl.setText("Mise à jour téléchargée et extraite (mode développement : remplacement manuel requis).");
+                    btnInstall.setDisable(false);
+                }
+            });
+
+            downloadTask.setOnFailed(fail -> {
+                Throwable ex = downloadTask.getException();
+                LOGGER.log(Level.SEVERE, "Erreur lors du téléchargement de la mise à jour", ex);
+                btnInstall.setDisable(false);
+                progressLbl.setText("Erreur : " + (ex != null ? ex.getMessage() : "échec"));
+                showError("Échec de la mise à jour", ex != null ? ex.getMessage() : "Erreur inconnue");
+            });
+
+            processingExecutor.submit(downloadTask);
+        });
+
+        layout.getChildren().addAll(header, notesArea, progressBar, progressLbl, btnInstall, btnOpenWeb);
+        dialog.setScene(new Scene(layout, 480, 340));
+        dialog.showAndWait();
     }
 
     private Color getHypsometricColor(double z, double minZ, double range) {

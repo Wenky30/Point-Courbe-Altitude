@@ -2,6 +2,7 @@ package org.elge.spaceup.core.repository;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
+import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import org.elge.spaceup.model.Project;
 
 import java.io.File;
@@ -48,6 +49,8 @@ public class FileProjectRepository implements ProjectRepository {
     public FileProjectRepository(String repositoryPath) throws RepositoryException {
         this.projectsDirectory = Paths.get(repositoryPath);
         this.objectMapper = new ObjectMapper();
+        this.objectMapper.registerModule(new JavaTimeModule());
+        this.objectMapper.disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS);
         this.objectMapper.enable(SerializationFeature.INDENT_OUTPUT);
         
         // Ensure directory exists

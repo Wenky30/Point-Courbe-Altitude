@@ -1,22 +1,26 @@
 package org.elge.spaceup.core.export;
 
+import org.elge.spaceup.core.PointSearchFilter;
+import org.elge.spaceup.model.InterpolationRecord;
+import org.elge.spaceup.model.Point;
 import org.elge.spaceup.model.Project;
 
 import java.nio.file.Path;
 import java.util.HashMap;
-import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * PDF Data Exporter implementation.
- * Wraps the legacy PdfExportService with the new DataExporter interface.
- * Uses Project metadata to configure the PDF export with sensible defaults.
+ * Wraps the PdfExportService with the DataExporter interface.
+ * Uses Project metadata, links, and interpolation records.
  * 
  * @author Expert Architecture
  */
 public class PdfDataExporter implements DataExporter {
     
-    private org.elge.spaceup.service.PdfExportService exportService;
+    private final org.elge.spaceup.service.PdfExportService exportService;
     
     public PdfDataExporter() {
         this.exportService = new org.elge.spaceup.service.PdfExportService();
@@ -29,20 +33,25 @@ public class PdfDataExporter implements DataExporter {
                 throw new ExportException("Project is not ready for export. Must have contours or triangles.");
             }
             
-            // Extract metadata with defaults
             var metadata = project.getMetadata();
-            
-            // Prepare parameters for PdfExportService.exportToPdf()
-            Map<String, java.util.List<org.elge.spaceup.model.Point>> emptyGroupedLinks = new HashMap<>();
+            Map<String, List<Point>> groupedLinks = PointSearchFilter.groupByDescription(project.getPoints());
             Map<String, javafx.scene.paint.Color> linkColors = new HashMap<>();
-            java.util.Set<String> closedLoops = new HashSet<>();
-            java.util.List<org.elge.spaceup.model.InterpolationRecord> records = new java.util.ArrayList<>();
+            if (project.getLinkColorHexMap() != null) {
+                project.getLinkColorHexMap().forEach((k, hex) -> {
+                    try {
+                        linkColors.put(k, javafx.scene.paint.Color.web(hex));
+                    } catch (Exception ignored) {}
+                });
+            }
+            Set<String> closedLoops = project.getClosedLoops();
+            List<InterpolationRecord> records = project.getInterpolations();
+            String watermark = metadata.getWatermark() != null ? metadata.getWatermark() : "";
             
             exportService.exportToPdf(
                 project.getPoints(),
                 project.getContours(),
                 project.getTriangles(),
-                emptyGroupedLinks,
+                groupedLinks,
                 linkColors,
                 closedLoops,
                 destination.toString(),
@@ -60,7 +69,7 @@ public class PdfDataExporter implements DataExporter {
                 metadata.getSurveyorName(),
                 metadata.getPaperSize(),
                 metadata.isLandscape(),
-                "",  // watermark
+                watermark,
                 metadata.getCoordinateSystem(),
                 false,  // showInterpolationCotes
                 records,

@@ -35,7 +35,15 @@ public class PdfExportService {
                            boolean showInterpolationCotes, List<InterpolationRecord> records,
                            double equidistance, boolean showTin, float tinOpacity) throws IOException {
         
-        PDDocument document = new PDDocument();
+        if (points == null || points.isEmpty()) {
+            throw new IllegalArgumentException("Aucun point à exporter en PDF.");
+        }
+        List<ContourSegment> safeContours = (contours != null) ? contours : java.util.Collections.emptyList();
+        Map<String, List<Point>> safeLinks = (groupedLinks != null) ? groupedLinks : java.util.Collections.emptyMap();
+        Map<String, javafx.scene.paint.Color> safeColors = (linkColors != null) ? linkColors : java.util.Collections.emptyMap();
+        Set<String> safeClosedLoops = (closedLoops != null) ? closedLoops : java.util.Collections.emptySet();
+
+        try (PDDocument document = new PDDocument()) {
         PDRectangle rectangle = "A4".equalsIgnoreCase(paperSize) ? PDRectangle.A4 : PDRectangle.A3;
         if (landscape) rectangle = new PDRectangle(rectangle.getHeight(), rectangle.getWidth());
         
@@ -139,7 +147,7 @@ public class PdfExportService {
             cs.setLineCapStyle(1); // Extrémités arrondies pour éviter l'effet "haché"
             cs.setLineJoinStyle(1); // Jointures arrondies
 
-            for (ContourSegment s : contours) {
+            for (ContourSegment s : safeContours) {
                 // Couleurs plus appropriées pour la topo (marron / marron clair) ou lissage de l'épaisseur
                 Color c = s.isMajor() ? new Color(139, 69, 19) : new Color(205, 133, 63); // Marron et Marron clair
                 cs.setStrokingColor(c);
@@ -154,10 +162,10 @@ public class PdfExportService {
             cs.setLineJoinStyle(0);
 
             // --- 3. LIAISONS ---
-            for (Map.Entry<String, List<Point>> entry : groupedLinks.entrySet()) {
+            for (Map.Entry<String, List<Point>> entry : safeLinks.entrySet()) {
                 String desc = entry.getKey();
-                if (linkColors.containsKey(desc)) {
-                    javafx.scene.paint.Color fxCol = linkColors.get(desc);
+                if (safeColors.containsKey(desc)) {
+                    javafx.scene.paint.Color fxCol = safeColors.get(desc);
                     cs.setStrokingColor(new Color((float)fxCol.getRed(), (float)fxCol.getGreen(), (float)fxCol.getBlue()));
                     cs.setLineWidth(1.2f);
                     List<Point> pts = entry.getValue();
@@ -165,7 +173,7 @@ public class PdfExportService {
                         cs.moveTo((float)((pts.get(i).getX()-minX)*pdfScale+offsetX), (float)((pts.get(i).getY()-minY)*pdfScale+offsetY));
                         cs.lineTo((float)((pts.get(i+1).getX()-minX)*pdfScale+offsetX), (float)((pts.get(i+1).getY()-minY)*pdfScale+offsetY));
                     }
-                    if (closedLoops.contains(desc) && pts.size() > 2) {
+                    if (safeClosedLoops.contains(desc) && pts.size() > 2) {
                         cs.moveTo((float)((pts.get(pts.size()-1).getX()-minX)*pdfScale+offsetX), (float)((pts.get(pts.size()-1).getY()-minY)*pdfScale+offsetY));
                         cs.lineTo((float)((pts.get(0).getX()-minX)*pdfScale+offsetX), (float)((pts.get(0).getY()-minY)*pdfScale+offsetY));
                     }
@@ -187,10 +195,10 @@ public class PdfExportService {
                 float py = (float)((p.getY()-minY)*pdfScale+offsetY);
                 cs.addRect(px-1, py-1, 2, 2); cs.fill();
                 StringBuilder sb = new StringBuilder();
-                if (showId) sb.append(p.getId()).append(" ");
-                if (showAlt) sb.append(String.format("%.3f", p.getZ())).append("m ");
-                if (showDesc) sb.append("- ").append(p.getDescription());
-                String label = sb.toString().trim();
+                if (showId && p.getId() != null) sb.append(p.getId()).append(" ");
+                if (showAlt) sb.append(String.format(java.util.Locale.US, "%.3f", p.getZ())).append("m ");
+                if (showDesc && p.getDescription() != null && !p.getDescription().isEmpty()) sb.append("- ").append(p.getDescription());
+                String label = sanitizePdfText(sb.toString().trim());
                 cs.beginText(); cs.setFont(PDType1Font.HELVETICA, 5);
                 cs.newLineAtOffset(px+2, py+2); cs.showText(label); cs.endText();
                 // Enregistrer le bbox du label
@@ -258,12 +266,12 @@ public class PdfExportService {
                 }
             }
 
-            drawLegend(cs, 30, pageHeight - 40, linkColors);
+            drawLegend(cs, 30, pageHeight - 40, safeColors);
             drawCartouche(cs, pageWidth, pageHeight, scale, projectTitle, surveyorName, coordSystem);
             drawNorthArrow(cs, pageWidth - 60, pageHeight - 60);
         }
         document.save(filename);
-        document.close();
+        }
     }
 
     private void drawFullPageGrid(PDPageContentStream cs, float w, float h, double minX, double minY, double scale, float offX, float offY, boolean grads) throws IOException {
@@ -289,7 +297,7 @@ public class PdfExportService {
                 cs.moveTo(sx, 0); cs.lineTo(sx, h);
                 if (grads && step >= 10 && sx > 5 && sx < w-5) {
                     cs.beginText(); cs.setFont(PDType1Font.HELVETICA, 6); cs.setNonStrokingColor(Color.GRAY);
-                    cs.newLineAtOffset(sx + 2, 10); cs.showText(String.format("%.0f", wx)); cs.endText();
+                    cs.newLineAtOffset(sx + 2, 10); cs.showText(String.format(java.util.Locale.US, "%.0f", wx)); cs.endText();
                 }
             }
         }
@@ -299,7 +307,7 @@ public class PdfExportService {
                 cs.moveTo(0, sy); cs.lineTo(w, sy);
                 if (grads && step >= 10 && sy > 5 && sy < h-5) {
                     cs.beginText(); cs.setFont(PDType1Font.HELVETICA, 6); cs.setNonStrokingColor(Color.GRAY);
-                    cs.newLineAtOffset(10, sy + 2); cs.showText(String.format("%.0f", wy)); cs.endText();
+                    cs.newLineAtOffset(10, sy + 2); cs.showText(String.format(java.util.Locale.US, "%.0f", wy)); cs.endText();
                 }
             }
         }
@@ -307,39 +315,45 @@ public class PdfExportService {
     }
 
     private void drawWatermark(PDPageContentStream cs, float w, float h, String text) throws IOException {
+        String safe = sanitizePdfText(text).toUpperCase();
+        if (safe.isEmpty()) return;
         cs.beginText();
         cs.setFont(PDType1Font.HELVETICA_BOLD, 80);
         cs.setNonStrokingColor(new Color(230, 230, 230, 60));
         cs.setTextMatrix(org.apache.pdfbox.util.Matrix.getRotateInstance(Math.toRadians(45), w/5, h/5));
-        cs.showText(text.toUpperCase());
+        cs.showText(safe);
         cs.endText();
         cs.setNonStrokingColor(Color.BLACK);
     }
 
     private void drawLegend(PDPageContentStream cs, float x, float y, Map<String, javafx.scene.paint.Color> colors) throws IOException {
+        if (colors == null || colors.isEmpty()) return;
         cs.beginText(); cs.setFont(PDType1Font.HELVETICA_BOLD, 9);
-        cs.newLineAtOffset(x, y); cs.showText("LÉGENDE:"); cs.endText();
+        cs.newLineAtOffset(x, y); cs.showText("LEGENDE:"); cs.endText();
         float ly = y - 12;
         for (Map.Entry<String, javafx.scene.paint.Color> entry : colors.entrySet()) {
             cs.setNonStrokingColor(new Color((float)entry.getValue().getRed(), (float)entry.getValue().getGreen(), (float)entry.getValue().getBlue()));
             cs.addRect(x, ly, 8, 4); cs.fill();
             cs.setNonStrokingColor(Color.BLACK);
             cs.beginText(); cs.setFont(PDType1Font.HELVETICA, 7);
-            cs.newLineAtOffset(x + 12, ly); cs.showText(entry.getKey()); cs.endText();
+            cs.newLineAtOffset(x + 12, ly); cs.showText(sanitizePdfText(entry.getKey())); cs.endText();
             ly -= 10;
         }
     }
 
     private void drawCartouche(PDPageContentStream cs, float w, float h, double scale, String title, String surveyor, String coords) throws IOException {
+        String safeTitle = sanitizePdfText(title != null ? title : "PLAN TOPOGRAPHIQUE").toUpperCase();
+        String safeSurveyor = sanitizePdfText(surveyor != null ? surveyor : "");
+        String safeCoords = sanitizePdfText(coords != null ? coords : "");
         float cw = 220; float ch = 100; float cx = w - cw - 20; float cy = 20;
         cs.setNonStrokingColor(Color.WHITE); cs.addRect(cx, cy, cw, ch); cs.fill();
         cs.setStrokingColor(Color.BLACK); cs.setLineWidth(1.0f); cs.addRect(cx, cy, cw, ch); cs.stroke();
         cs.beginText(); cs.setFont(PDType1Font.HELVETICA_BOLD, 10); cs.newLineAtOffset(cx+10, cy+ch-20);
-        cs.showText("PROJET: " + title.toUpperCase());
+        cs.showText("PROJET: " + safeTitle);
         cs.setFont(PDType1Font.HELVETICA, 8);
-        cs.newLineAtOffset(0, -15); cs.showText("GÉOMÈTRE: " + surveyor);
-        cs.newLineAtOffset(0, -15); cs.showText("SYSTÈME: " + coords);
-        cs.newLineAtOffset(0, -15); cs.showText("ÉCHELLE: 1 / " + (int)scale);
+        cs.newLineAtOffset(0, -15); cs.showText("GEOMETRE: " + safeSurveyor);
+        cs.newLineAtOffset(0, -15); cs.showText("SYSTEME: " + safeCoords);
+        cs.newLineAtOffset(0, -15); cs.showText("ECHELLE: 1 / " + (int)scale);
         cs.newLineAtOffset(0, -15); cs.showText("DATE: " + java.time.LocalDate.now());
         cs.endText();
     }
@@ -368,10 +382,15 @@ public class PdfExportService {
     }
 
     public void exportInterpolationToPdf(List<InterpolationRecord> records, String filePath, String projectTitle) throws IOException {
+        if (records == null || records.isEmpty()) {
+            throw new IllegalArgumentException("Aucune donnée d'interpolation à exporter.");
+        }
+        String safeTitle = sanitizePdfText(projectTitle != null ? projectTitle : "PLAN TOPOGRAPHIQUE").toUpperCase();
         try (PDDocument doc = new PDDocument()) {
             PDPage page = new PDPage(PDRectangle.A4);
             doc.addPage(page);
             PDPageContentStream cs = new PDPageContentStream(doc, page);
+            try {
             float y = 750;
             java.util.Locale fr = java.util.Locale.FRANCE;
 
@@ -379,7 +398,7 @@ public class PdfExportService {
             cs.newLineAtOffset(50, y); cs.showText("CARNET DE REPORT D'INTERPOLATION"); cs.endText();
             y -= 20;
             cs.beginText(); cs.setFont(PDType1Font.HELVETICA, 10);
-            cs.newLineAtOffset(50, y); cs.showText("PROJET : " + projectTitle.toUpperCase() + " | Date : " + java.time.LocalDate.now()); cs.endText();
+            cs.newLineAtOffset(50, y); cs.showText("PROJET : " + safeTitle + " | Date : " + java.time.LocalDate.now()); cs.endText();
             y -= 30;
 
             String lastStationId = "";
@@ -401,8 +420,8 @@ public class PdfExportService {
                     cs.addRect(50, y - 5, 500, 20); cs.fill();
                     cs.setNonStrokingColor(Color.WHITE);
                     cs.beginText(); cs.setFont(PDType1Font.HELVETICA_BOLD, 12); cs.newLineAtOffset(55, y);
-                    cs.showText(String.format(fr, "STATION n°%d : Point %s [%s] (Z=%.3f m)  |  X: %.3f, Y: %.3f", 
-                               stationCounter, rec.getP1Id(), rec.getDesc1(), rec.getZ1(), rec.getX1(), rec.getY1()));
+                    cs.showText(sanitizePdfText(String.format(fr, "STATION n°%d : Point %s [%s] (Z=%.3f m)  |  X: %.3f, Y: %.3f", 
+                               stationCounter, rec.getP1Id(), rec.getDesc1(), rec.getZ1(), rec.getX1(), rec.getY1())));
                     cs.endText();
                     y -= 25;
                     lastStationId = rec.getP1Id();
@@ -423,21 +442,21 @@ public class PdfExportService {
                     if (angleGrad < 0) angleGrad += 400.0;
 
                     cs.beginText(); cs.setFont(PDType1Font.HELVETICA_BOLD, 9); cs.newLineAtOffset(65, y);
-                    cs.showText(String.format(fr, "VISÉE VERS : Point %s [%s] (Z=%.3f m) | Dist. Horiz: %.3f m | Gisement: %.2f g", 
-                               rec.getP2Id(), rec.getDesc2(), rec.getZ2(), rec.getTotalDist(), angleGrad));
+                    cs.showText(sanitizePdfText(String.format(fr, "VISEE VERS : Point %s [%s] (Z=%.3f m) | Dist. Horiz: %.3f m | Gisement: %.2f g", 
+                               rec.getP2Id(), rec.getDesc2(), rec.getZ2(), rec.getTotalDist(), angleGrad)));
                     cs.endText();
                     y -= 15;
                     
                     // En-tête colonnes
                     cs.setFont(PDType1Font.HELVETICA_OBLIQUE, 8); cs.beginText(); cs.newLineAtOffset(80, y);
-                    cs.showText("Altitude à marquer           Distances (BAS ; HAUT)                      Statut");
+                    cs.showText("Altitude a marquer           Distances (BAS ; HAUT)                      Statut");
                     cs.endText();
                     y -= 12;
                     lastEdgeId = rec.getEdgeId();
                 }
 
                 // Données de report - Mise en valeur des points à tracer
-                boolean isPassant = rec.getStatus().contains("PASSANT");
+                boolean isPassant = rec.getStatus() != null && rec.getStatus().contains("PASSANT");
                 if (isPassant) {
                     cs.setNonStrokingColor(new Color(0, 100, 0)); // Vert foncé
                     cs.setFont(PDType1Font.HELVETICA_BOLD, 9);
@@ -456,14 +475,40 @@ public class PdfExportService {
                     distStr = "---";
                 }
                 
-                String statusClean = rec.getStatus().replace("✅ ", "").replace("❌ ", "");
-                cs.showText(String.format(fr, "%.2f m                      %s                                           %s", 
-                           rec.getzContour(), distStr, statusClean));
+                String statusClean = sanitizePdfText(rec.getStatus() != null ? rec.getStatus() : "");
+                cs.showText(sanitizePdfText(String.format(fr, "%.2f m                      %s                                           %s", 
+                           rec.getzContour(), distStr, statusClean)));
                 cs.endText();
                 y -= 12;
             }
-            cs.close();
+            } finally {
+                cs.close();
+            }
             doc.save(filePath);
+        }
+    }
+
+    /**
+     * Filters/normalizes strings so PDFBox Type1 WinAnsi fonts never throw IllegalArgumentException on unsupported characters.
+     */
+    private String sanitizePdfText(String text) {
+        if (text == null || text.isEmpty()) return "";
+        String normalized = text.replace('\r', ' ').replace('\n', ' ').replace('\t', ' ').trim();
+        try {
+            PDType1Font.HELVETICA.encode(normalized);
+            return normalized;
+        } catch (IllegalArgumentException | IOException ignored) {
+            StringBuilder sb = new StringBuilder(normalized.length());
+            for (int i = 0; i < normalized.length(); i++) {
+                String ch = String.valueOf(normalized.charAt(i));
+                try {
+                    PDType1Font.HELVETICA.encode(ch);
+                    sb.append(ch);
+                } catch (IllegalArgumentException | IOException unsupported) {
+                    // Skip characters outside WinAnsiEncoding (e.g., emojis)
+                }
+            }
+            return sb.toString().trim();
         }
     }
 }

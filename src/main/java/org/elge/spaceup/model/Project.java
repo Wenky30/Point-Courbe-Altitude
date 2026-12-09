@@ -1,8 +1,16 @@
 package org.elge.spaceup.model;
 
+import com.fasterxml.jackson.annotation.JsonAutoDetect;
+import com.fasterxml.jackson.annotation.JsonIgnore;
+import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+
 import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -14,9 +22,16 @@ import java.util.UUID;
  * 
  * @author Expert Architecture
  */
+@JsonIgnoreProperties(ignoreUnknown = true)
+@JsonAutoDetect(
+    fieldVisibility = JsonAutoDetect.Visibility.ANY,
+    getterVisibility = JsonAutoDetect.Visibility.NONE,
+    setterVisibility = JsonAutoDetect.Visibility.NONE,
+    isGetterVisibility = JsonAutoDetect.Visibility.NONE
+)
 public class Project {
     
-    private final String id;
+    private String id;
     private String name;
     private String description;
     
@@ -24,12 +39,18 @@ public class Project {
     private List<Triangle> triangles;
     private List<ContourSegment> contours;
     private List<InterpolationRecord> interpolations;
+    private Map<String, String> linkColorHexMap;
+    private Set<String> closedLoops;
     
     private ProjectMetadata metadata;
     private ProjectState state;
     
     private LocalDateTime createdAt;
     private LocalDateTime updatedAt;
+
+    public Project() {
+        this("Nouveau Projet");
+    }
     
     public Project(String name) {
         this.id = UUID.randomUUID().toString();
@@ -40,6 +61,8 @@ public class Project {
         this.triangles = new ArrayList<>();
         this.contours = new ArrayList<>();
         this.interpolations = new ArrayList<>();
+        this.linkColorHexMap = new HashMap<>();
+        this.closedLoops = new HashSet<>();
         
         this.metadata = new ProjectMetadata();
         this.state = ProjectState.EMPTY;
@@ -56,12 +79,16 @@ public class Project {
     public List<Triangle> getTriangles() { return new ArrayList<>(triangles); }
     public List<ContourSegment> getContours() { return new ArrayList<>(contours); }
     public List<InterpolationRecord> getInterpolations() { return new ArrayList<>(interpolations); }
+    public Map<String, String> getLinkColorHexMap() { return linkColorHexMap != null ? new HashMap<>(linkColorHexMap) : new HashMap<>(); }
+    public Set<String> getClosedLoops() { return closedLoops != null ? new HashSet<>(closedLoops) : new HashSet<>(); }
     public ProjectMetadata getMetadata() { return metadata; }
     public ProjectState getState() { return state; }
     public LocalDateTime getCreatedAt() { return createdAt; }
     public LocalDateTime getUpdatedAt() { return updatedAt; }
     
     // Setters
+    public void setId(String id) { this.id = id; }
+
     public void setName(String name) { 
         this.name = name; 
         this.updatedAt = LocalDateTime.now();
@@ -70,6 +97,29 @@ public class Project {
     public void setDescription(String description) { 
         this.description = description; 
         this.updatedAt = LocalDateTime.now();
+    }
+
+    public void setPoints(List<Point> points) {
+        this.points = points != null ? new ArrayList<>(points) : new ArrayList<>();
+    }
+
+    public void setMetadata(ProjectMetadata metadata) {
+        this.metadata = metadata != null ? metadata : new ProjectMetadata();
+    }
+
+    public void setState(ProjectState state) {
+        this.state = state != null ? state : ProjectState.EMPTY;
+    }
+
+    public void setCreatedAt(LocalDateTime createdAt) { this.createdAt = createdAt; }
+    public void setUpdatedAt(LocalDateTime updatedAt) { this.updatedAt = updatedAt; }
+
+    public void setLinkColorHexMap(Map<String, String> linkColorHexMap) {
+        this.linkColorHexMap = linkColorHexMap != null ? new HashMap<>(linkColorHexMap) : new HashMap<>();
+    }
+
+    public void setClosedLoops(Set<String> closedLoops) {
+        this.closedLoops = closedLoops != null ? new HashSet<>(closedLoops) : new HashSet<>();
     }
     
     // Data management methods
@@ -129,6 +179,7 @@ public class Project {
     /**
      * Checks if project is ready for export.
      */
+    @JsonIgnore
     public boolean isReadyForExport() {
         return state == ProjectState.CONTOURED || state == ProjectState.TRIANGULATED;
     }

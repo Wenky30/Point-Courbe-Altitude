@@ -1,0 +1,57 @@
+name: CI & Windows Package
+
+on:
+  push:
+    branches: [ master, main, original-solid ]
+    tags: [ 'v*' ]
+  pull_request:
+    branches: [ master, main, original-solid ]
+
+jobs:
+  test-linux:
+    name: Build & Test (Ubuntu)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+      - name: Run Maven tests
+        run: mvn -B test
+
+  package-windows:
+    name: Test & Package Windows (.exe app-image)
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+      - name: Build & Run Tests
+        run: mvn -B clean package
+      - name: Package Windows App Image
+        shell: cmd
+        run: |
+          mkdir dist
+          copy target\Point-Courbe-altitude-1.0.0.jar dist\
+          jpackage --input dist --name "Point-Courbe-Altitude" --app-version "1.0.0" --vendor "ELGE SpaceUP" --description "Topographic Contour Generator" --main-jar Point-Courbe-altitude-1.0.0.jar --main-class org.elge.spaceup.Main --type app-image --dest output_exe
+      - name: Compress Windows Bundle
+        shell: pwsh
+        run: Compress-Archive -Path output_exe\Point-Courbe-Altitude\* -DestinationPath Point-Courbe-Altitude-win64.zip
+      - name: Upload Windows Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Point-Courbe-Altitude-win64
+          path: Point-Courbe-Altitude-win64.zip
+      - name: Publish GitHub Release on tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: Point-Courbe-Altitude-win64.zip
+          generate_release_notes: true

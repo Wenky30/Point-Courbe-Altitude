@@ -166,5 +166,10 @@ public class ApplicationContext {
             org.elge.spaceup.service.PdfExportService.class,
             org.elge.spaceup.service.PdfExportService::new
         );
+
+        registerSingleton(
+            org.elge.spaceup.service.UpdateService.class,
+            org.elge.spaceup.service.UpdateService::new
+        );
     }
 }

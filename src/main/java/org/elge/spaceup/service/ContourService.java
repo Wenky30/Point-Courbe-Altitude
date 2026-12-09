@@ -14,50 +14,66 @@ public class ContourService {
     private java.util.Set<String> processedEdges = new java.util.HashSet<>();
 
     public List<ContourSegment> generateContours(List<Triangle> triangles, java.util.Map<String, List<Point>> manualLinks, double interval) {
+        if (interval <= 0) {
+            throw new IllegalArgumentException("L'équidistance doit être strictement positive.");
+        }
         lastInterpolations.clear();
         processedEdges.clear();
         List<ContourSegment> segments = new ArrayList<>();
         
-        if (triangles.isEmpty() && manualLinks.isEmpty()) return segments;
+        boolean noTriangles = (triangles == null || triangles.isEmpty());
+        boolean noLinks = (manualLinks == null || manualLinks.isEmpty());
+        if (noTriangles && noLinks) return segments;
 
-        double minZ = Double.MAX_VALUE;
-        double maxZ = Double.MIN_VALUE;
+        double minZ = Double.POSITIVE_INFINITY;
+        double maxZ = Double.NEGATIVE_INFINITY;
 
         // Calcul du min/max global
-        for (Triangle t : triangles) {
-            for (Point p : t.getPoints()) {
-                minZ = Math.min(minZ, p.getZ());
-                maxZ = Math.max(maxZ, p.getZ());
+        if (!noTriangles) {
+            for (Triangle t : triangles) {
+                for (Point p : t.getPoints()) {
+                    minZ = Math.min(minZ, p.getZ());
+                    maxZ = Math.max(maxZ, p.getZ());
+                }
             }
         }
-        for (List<Point> link : manualLinks.values()) {
-            for (Point p : link) {
-                minZ = Math.min(minZ, p.getZ());
-                maxZ = Math.max(maxZ, p.getZ());
+        if (!noLinks) {
+            for (List<Point> link : manualLinks.values()) {
+                for (Point p : link) {
+                    minZ = Math.min(minZ, p.getZ());
+                    maxZ = Math.max(maxZ, p.getZ());
+                }
             }
         }
+        if (!Double.isFinite(minZ) || !Double.isFinite(maxZ)) return segments;
 
         double startZ = Math.ceil(minZ / interval) * interval;
 
         // 1. Enregistrement des arêtes de triangles
-        for (Triangle t : triangles) {
-            recordEdgeCalculations(t.getP1(), t.getP2(), startZ, maxZ, interval);
-            recordEdgeCalculations(t.getP2(), t.getP3(), startZ, maxZ, interval);
-            recordEdgeCalculations(t.getP3(), t.getP1(), startZ, maxZ, interval);
-        }
-
-        // 2. Enregistrement des liaisons manuelles
-        for (List<Point> link : manualLinks.values()) {
-            for (int i = 0; i < link.size() - 1; i++) {
-                recordEdgeCalculations(link.get(i), link.get(i+1), startZ, maxZ, interval);
+        if (!noTriangles) {
+            for (Triangle t : triangles) {
+                recordEdgeCalculations(t.getP1(), t.getP2(), startZ, maxZ, interval);
+                recordEdgeCalculations(t.getP2(), t.getP3(), startZ, maxZ, interval);
+                recordEdgeCalculations(t.getP3(), t.getP1(), startZ, maxZ, interval);
             }
         }
 
-        for (double z = startZ; z <= maxZ + (interval * 0.01); z += interval) {
-            for (Triangle t : triangles) {
-                ContourSegment segment = interpolateTriangle(t, z);
-                if (segment != null) {
-                    segments.add(segment);
+        // 2. Enregistrement des liaisons manuelles
+        if (!noLinks) {
+            for (List<Point> link : manualLinks.values()) {
+                for (int i = 0; i < link.size() - 1; i++) {
+                    recordEdgeCalculations(link.get(i), link.get(i+1), startZ, maxZ, interval);
+                }
+            }
+        }
+
+        if (!noTriangles) {
+            for (double z = startZ; z <= maxZ + (interval * 0.01); z += interval) {
+                for (Triangle t : triangles) {
+                    ContourSegment segment = interpolateTriangle(t, z);
+                    if (segment != null) {
+                        segments.add(segment);
+                    }
                 }
             }
         }

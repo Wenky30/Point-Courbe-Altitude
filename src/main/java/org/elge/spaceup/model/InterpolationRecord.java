@@ -1,5 +1,11 @@
 package org.elge.spaceup.model;
 
+import com.fasterxml.jackson.annotation.JsonCreator;
+import com.fasterxml.jackson.annotation.JsonIgnore;
+import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
+import com.fasterxml.jackson.annotation.JsonProperty;
+
+@JsonIgnoreProperties(ignoreUnknown = true)
 public class InterpolationRecord {
     private final String p1Id, p2Id;
     private final String desc1, desc2;
@@ -11,12 +17,24 @@ public class InterpolationRecord {
     private final String status; 
     private final Double interX, interY; // Coordonnées de l'intersection
 
-    public InterpolationRecord(String p1Id, String p2Id, String desc1, String desc2,
-                               double x1, double y1, double z1, 
-                               double x2, double y2, double z2, 
-                               double zContour, Double distFromP1, 
-                               double totalDist, String status,
-                               Double interX, Double interY) {
+    @JsonCreator
+    public InterpolationRecord(
+            @JsonProperty("p1Id") String p1Id,
+            @JsonProperty("p2Id") String p2Id,
+            @JsonProperty("desc1") String desc1,
+            @JsonProperty("desc2") String desc2,
+            @JsonProperty("x1") double x1,
+            @JsonProperty("y1") double y1,
+            @JsonProperty("z1") double z1,
+            @JsonProperty("x2") double x2,
+            @JsonProperty("y2") double y2,
+            @JsonProperty("z2") double z2,
+            @JsonProperty("zContour") double zContour,
+            @JsonProperty("distFromP1") Double distFromP1,
+            @JsonProperty("totalDist") double totalDist,
+            @JsonProperty("status") String status,
+            @JsonProperty("interX") Double interX,
+            @JsonProperty("interY") Double interY) {
         this.p1Id = p1Id; this.p2Id = p2Id;
         this.desc1 = desc1; this.desc2 = desc2;
         this.x1 = x1; this.y1 = y1; this.z1 = z1;
@@ -40,6 +58,7 @@ public class InterpolationRecord {
                 p1Id, p2Id, z1, z2, zContour, status, distStr, totalDist);
     }
 
+    @JsonIgnore
     public String getEdgeId() { return p1Id + "-" + p2Id; }
     public double getzContour() { return zContour; }
     public double getZ1() { return z1; }

@@ -25,7 +25,9 @@ target/
 /nbproject/private/
 /nbbuild/
 /dist/
+/output_exe/
 /nbdist/
+*.log
 /.nb-gradle/
 build/
 !**/src/main/**/build/
