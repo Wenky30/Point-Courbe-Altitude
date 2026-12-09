@@ -22,7 +22,7 @@ jobs:
         run: mvn -B test
 
   package-windows:
-    name: Test & Package Windows (.exe app-image)
+    name: Test & Package Windows (EXE Installer + ZIP)
     runs-on: windows-latest
     permissions:
       contents: write
@@ -35,23 +35,48 @@ jobs:
           cache: maven
       - name: Build & Run Tests
         run: mvn -B clean package
+      - name: Resolve Version
+        id: version
+        shell: pwsh
+        run: |
+          [xml]$pom = Get-Content pom.xml
+          $ver = $pom.project.version -replace '-SNAPSHOT$', ''
+          echo "app_version=$ver" >> $env:GITHUB_OUTPUT
       - name: Package Windows App Image
         shell: cmd
         run: |
           mkdir dist
-          copy target\Point-Courbe-altitude-1.0.0.jar dist\
-          jpackage --input dist --name "Point-Courbe-Altitude" --app-version "1.0.0" --vendor "ELGE SpaceUP" --description "Topographic Contour Generator" --main-jar Point-Courbe-altitude-1.0.0.jar --main-class org.elge.spaceup.Main --type app-image --dest output_exe
-      - name: Compress Windows Bundle
+          copy target\Point-Courbe-altitude-${{ steps.version.outputs.app_version }}.jar dist\
+          jpackage --input dist --name "Point-Courbe-Altitude" --app-version "${{ steps.version.outputs.app_version }}" --vendor "ELGE SpaceUP" --description "Topographic Contour Generator" --main-jar Point-Courbe-altitude-${{ steps.version.outputs.app_version }}.jar --main-class org.elge.spaceup.Main --type app-image --dest output_exe
+      - name: Compress Portable Windows Bundle
         shell: pwsh
         run: Compress-Archive -Path output_exe\Point-Courbe-Altitude\* -DestinationPath Point-Courbe-Altitude-win64.zip
-      - name: Upload Windows Artifact
+      - name: Build Windows Installer (.exe) with Inno Setup
+        shell: pwsh
+        run: |
+          $iscc = Get-Command iscc -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source
+          if (-not $iscc) {
+            $defaultPath = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+            if (Test-Path $defaultPath) { $iscc = $defaultPath }
+          }
+          if (-not $iscc) {
+            choco install innosetup -y --no-progress
+            $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          }
+          & $iscc "/DAppVersion=${{ steps.version.outputs.app_version }}" installer.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Upload Windows Artifacts
         uses: actions/upload-artifact@v4
         with:
           name: Point-Courbe-Altitude-win64
-          path: Point-Courbe-Altitude-win64.zip
+          path: |
+            Point-Courbe-Altitude-win64.zip
+            output_exe/Point-Courbe-Altitude-Setup-*.exe
       - name: Publish GitHub Release on tag
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: Point-Courbe-Altitude-win64.zip
+          files: |
+            Point-Courbe-Altitude-win64.zip
+            output_exe/Point-Courbe-Altitude-Setup-*.exe
           generate_release_notes: true

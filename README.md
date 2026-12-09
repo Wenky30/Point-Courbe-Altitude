@@ -20,7 +20,7 @@ mvn clean javafx:run
 mvn test
 ```
 
-## Générer le package Windows (`.exe`)
+## Générer le package et l'installateur Windows (`.exe`)
 
 Exécuter depuis une invite de commande Windows standard :
 
@@ -28,7 +28,8 @@ Exécuter depuis une invite de commande Windows standard :
 build_exe.bat
 ```
 
-Le résultat est généré dans `output_exe\Point-Courbe-Altitude\`.
+Le résultat est généré dans `output_exe\Point-Courbe-Altitude\` (et un installateur `output_exe\Point-Courbe-Altitude-Setup-*.exe` si **Inno Setup 6** ou **WiX Toolset v3** est installé).
+Sur GitHub Actions ([ci.yml](.github/workflows/ci.yml)), chaque push de tag `v*` génère et publie automatiquement les deux fichiers (`Point-Courbe-Altitude-win64.zip` et `Point-Courbe-Altitude-Setup-<version>.exe`) dans **GitHub Releases**.
 
 ## Raccourcis principaux
 

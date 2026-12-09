@@ -26,7 +26,6 @@ if exist "output_exe" rmdir /s /q "output_exe"
 
 echo [3/3] Packaging Windows avec jpackage...
 set HAS_WIX=0
-where wix >nul 2>nul && set HAS_WIX=1
 where candle >nul 2>nul && set HAS_WIX=1
 
 if "%HAS_WIX%"=="1" (
@@ -45,8 +44,7 @@ if "%HAS_WIX%"=="1" (
       --win-menu ^
       --dest output_exe
 ) else (
-    echo [INFO] WiX Toolset non detecte : generation d'une image portable ^(--type app-image^)...
-    echo        ^(Pour un installateur .exe unique, installez WiX Toolset v3/v4+ puis relancez.^)
+    echo Generation de l'image portable ^(--type app-image^)...
     jpackage ^
       --input dist ^
       --name "%APP_NAME%" ^
@@ -57,6 +55,17 @@ if "%HAS_WIX%"=="1" (
       --main-class org.elge.spaceup.Main ^
       --type app-image ^
       --dest output_exe
+    if %ERRORLEVEL% NEQ 0 exit /b %ERRORLEVEL%
+
+    set ISCC_EXE=
+    where iscc >nul 2>nul && set ISCC_EXE=iscc
+    if not defined ISCC_EXE if exist "%ProgramFiles(x86)%\Inno Setup 6\ISCC.exe" set ISCC_EXE=%ProgramFiles(x86)%\Inno Setup 6\ISCC.exe
+    if defined ISCC_EXE (
+        echo Inno Setup detecte : generation de l'installateur Setup EXE...
+        "!ISCC_EXE!" /DAppVersion=%APP_VERSION% installer.iss
+    ) else (
+        echo [INFO] Ni WiX Toolset v3 ni Inno Setup 6 detecte : seul le dossier portable a ete cree.
+    )
 )
 
 if %ERRORLEVEL% NEQ 0 (
