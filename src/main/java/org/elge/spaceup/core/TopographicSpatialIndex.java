@@ -58,6 +58,8 @@ public class TopographicSpatialIndex {
         double minY = Double.POSITIVE_INFINITY, maxY = Double.NEGATIVE_INFINITY;
         double minZ = Double.POSITIVE_INFINITY, maxZ = Double.NEGATIVE_INFINITY;
         boolean hasPoints = points != null && !points.isEmpty();
+        boolean hasTriangles = triangles != null && !triangles.isEmpty();
+        boolean hasContours = contours != null && !contours.isEmpty();
 
         if (hasPoints) {
             for (Point p : points) {
@@ -74,7 +76,7 @@ public class TopographicSpatialIndex {
             minX = maxX = minY = maxY = minZ = maxZ = 0;
         }
 
-        if (triangles != null) {
+        if (hasTriangles) {
             for (Triangle t : triangles) {
                 if (t == null) continue;
                 double tMinX = Math.min(t.getP1().getX(), Math.min(t.getP2().getX(), t.getP3().getX()));
@@ -85,7 +87,7 @@ public class TopographicSpatialIndex {
             }
         }
 
-        if (contours != null) {
+        if (hasContours) {
             for (ContourSegment s : contours) {
                 if (s == null) continue;
                 cTree.insert(new Envelope(s.getX1(), s.getX2(), s.getY1(), s.getY2()), s);
@@ -96,7 +98,7 @@ public class TopographicSpatialIndex {
         tTree.build();
         cTree.build();
 
-        return new TopographicSpatialIndex(pTree, tTree, cTree, minX, maxX, minY, maxY, minZ, maxZ, !hasPoints);
+        return new TopographicSpatialIndex(pTree, tTree, cTree, minX, maxX, minY, maxY, minZ, maxZ, !hasPoints && !hasTriangles && !hasContours);
     }
 
     @SuppressWarnings("unchecked")

@@ -43,3 +43,251 @@
 .sketchup-pane > .title > .arrow-button .arrow {
     -fx-background-color: #666666;
 }
+
+/* TCG Pro / SketchUp light workspace tabs (Modèle / Mises en page) - noborder flat style */
+.tcg-workspace-tabs, .tcg-ribbon {
+    -fx-focus-color: transparent;
+    -fx-faint-focus-color: transparent;
+}
+.tcg-workspace-tabs > .tab-header-area > .headers-region > .tab .focus-indicator,
+.tcg-ribbon > .tab-header-area > .headers-region > .tab .focus-indicator {
+    -fx-border-color: transparent;
+    -fx-border-width: 0;
+}
+.tcg-workspace-tabs > .tab-content-area,
+.tcg-ribbon > .tab-content-area {
+    -fx-border-color: transparent;
+    -fx-border-width: 0;
+    -fx-padding: 0;
+}
+.tcg-workspace-tabs > .tab-header-area {
+    -fx-background-color: #e5e5e5;
+    -fx-padding: 3 8 0 8;
+}
+.tcg-workspace-tabs > .tab-header-area > .tab-header-background {
+    -fx-background-color: #e5e5e5;
+    -fx-border-color: transparent;
+    -fx-border-width: 0;
+}
+.tcg-workspace-tabs > .tab-header-area > .headers-region > .tab {
+    -fx-background-color: #f0f0f0;
+    -fx-border-color: transparent;
+    -fx-border-width: 0;
+    -fx-background-insets: 0 2 0 0;
+    -fx-background-radius: 0 0 4 4;
+    -fx-padding: 4 14 4 14;
+}
+.tcg-workspace-tabs > .tab-header-area > .headers-region > .tab:hover {
+    -fx-background-color: #f8fafc;
+}
+.tcg-workspace-tabs > .tab-header-area > .headers-region > .tab:selected {
+    -fx-background-color: #ffffff;
+    -fx-border-color: transparent;
+    -fx-border-width: 0;
+}
+.tcg-workspace-tabs > .tab-header-area > .headers-region > .tab > .tab-container > .tab-label {
+    -fx-text-fill: #555555;
+    -fx-font-weight: normal;
+}
+.tcg-workspace-tabs > .tab-header-area > .headers-region > .tab:selected > .tab-container > .tab-label {
+    -fx-text-fill: #2980b9;
+    -fx-font-weight: bold;
+}
+
+/* Pro Tabbed Ribbon Toolbar matching app light theme - noborder flat style */
+.tcg-ribbon > .tab-header-area {
+    -fx-background-color: #e5e5e5;
+    -fx-padding: 3 8 0 8;
+}
+.tcg-ribbon > .tab-header-area > .tab-header-background {
+    -fx-background-color: #e5e5e5;
+    -fx-border-color: transparent;
+    -fx-border-width: 0;
+}
+.tcg-ribbon > .tab-header-area > .headers-region > .tab {
+    -fx-background-color: #e5e5e5;
+    -fx-border-color: transparent;
+    -fx-border-width: 0;
+    -fx-background-insets: 0 2 0 0;
+    -fx-background-radius: 4 4 0 0;
+    -fx-padding: 4 14 4 14;
+}
+.tcg-ribbon > .tab-header-area > .headers-region > .tab:hover {
+    -fx-background-color: #f0f0f0;
+}
+.tcg-ribbon > .tab-header-area > .headers-region > .tab:selected {
+    -fx-background-color: #f6f7f9;
+    -fx-border-color: transparent;
+    -fx-border-width: 0;
+}
+.tcg-ribbon > .tab-header-area > .headers-region > .tab > .tab-container > .tab-label {
+    -fx-text-fill: #444444;
+    -fx-font-weight: normal;
+}
+.tcg-ribbon > .tab-header-area > .headers-region > .tab:selected > .tab-container > .tab-label {
+    -fx-text-fill: #2980b9;
+    -fx-font-weight: bold;
+}
+.tcg-ribbon > .tab-header-area > .headers-region > .tab.tcg-ribbon-contextual {
+    -fx-background-color: #e0f2fe;
+    -fx-border-color: transparent;
+    -fx-border-width: 0;
+}
+.tcg-ribbon > .tab-header-area > .headers-region > .tab.tcg-ribbon-contextual > .tab-container > .tab-label {
+    -fx-text-fill: #0369a1;
+    -fx-font-weight: bold;
+}
+.tcg-ribbon > .tab-header-area > .headers-region > .tab.tcg-ribbon-contextual:selected {
+    -fx-background-color: #f6f7f9;
+    -fx-border-color: transparent;
+    -fx-border-width: 0;
+}
+
+.tcg-ribbon-body {
+    -fx-background-color: #f6f7f9;
+    -fx-border-color: transparent;
+    -fx-border-width: 0;
+    -fx-padding: 5 8 4 8;
+}
+.tcg-ribbon-group {
+    -fx-border-color: transparent #e2e8f0 transparent transparent;
+    -fx-border-width: 0 1 0 0;
+    -fx-padding: 0 10 0 4;
+}
+.tcg-ribbon-group-title {
+    -fx-font-size: 10.5px;
+    -fx-text-fill: #64748b;
+    -fx-padding: 2 0 0 0;
+}
+.tcg-ribbon-btn-large {
+    -fx-background-color: transparent;
+    -fx-border-color: transparent;
+    -fx-border-width: 0;
+    -fx-background-radius: 4;
+    -fx-text-fill: #2c3e50;
+    -fx-font-size: 11px;
+    -fx-padding: 4 8 4 8;
+    -fx-content-display: TOP;
+    -fx-alignment: CENTER;
+    -fx-text-alignment: CENTER;
+}
+.tcg-ribbon-btn-large:hover {
+    -fx-background-color: #ffffff;
+    -fx-border-color: transparent;
+    -fx-border-width: 0;
+}
+.tcg-ribbon-btn-large:selected {
+    -fx-background-color: #dbeafe;
+    -fx-border-color: transparent;
+    -fx-border-width: 0;
+    -fx-text-fill: #1e3a8a;
+    -fx-font-weight: bold;
+}
+.tcg-ribbon-btn-small {
+    -fx-background-color: transparent;
+    -fx-border-color: transparent;
+    -fx-border-width: 0;
+    -fx-background-radius: 3;
+    -fx-text-fill: #333333;
+    -fx-font-size: 11.5px;
+    -fx-padding: 3 7 3 7;
+    -fx-alignment: CENTER_LEFT;
+}
+.tcg-ribbon-btn-small:hover {
+    -fx-background-color: #ffffff;
+    -fx-border-color: transparent;
+    -fx-border-width: 0;
+}
+.tcg-ribbon-btn-small:selected {
+    -fx-background-color: #dbeafe;
+    -fx-border-color: transparent;
+    -fx-border-width: 0;
+    -fx-text-fill: #1e3a8a;
+    -fx-font-weight: bold;
+}
+
+/* Flexible 2-column Entity Property Inspector matching light app style */
+.tcg-prop-grid {
+    -fx-background-color: #e2e8f0;
+    -fx-hgap: 1;
+    -fx-vgap: 1;
+    -fx-border-color: #cbd5e1;
+    -fx-border-width: 1;
+}
+.tcg-prop-section {
+    -fx-background-color: #eef2f6;
+    -fx-text-fill: #2c3e50;
+    -fx-font-weight: bold;
+    -fx-font-size: 11px;
+    -fx-padding: 4 7 4 7;
+}
+.tcg-prop-key {
+    -fx-background-color: #f8fafc;
+    -fx-text-fill: #475569;
+    -fx-font-size: 11.5px;
+    -fx-padding: 4 7 4 7;
+}
+.tcg-prop-val {
+    -fx-background-color: #ffffff;
+    -fx-text-fill: #1e293b;
+    -fx-font-size: 11.5px;
+    -fx-padding: 4 7 4 7;
+}
+.tcg-prop-input {
+    -fx-background-color: #ffffff;
+    -fx-border-color: transparent;
+    -fx-border-width: 0;
+    -fx-background-radius: 0;
+    -fx-padding: 3 7 3 7;
+    -fx-font-size: 11.5px;
+    -fx-text-fill: #0f172a;
+}
+.tcg-prop-input:focused {
+    -fx-background-color: #eff6ff;
+}
+
+/* Project Explorer (TreeView + Editable Grid Table Split) */
+.tcg-explorer-tree {
+    -fx-background-color: #ffffff;
+    -fx-border-color: transparent;
+    -fx-font-size: 11.5px;
+}
+.tcg-explorer-tree .tree-cell {
+    -fx-background-color: transparent;
+    -fx-text-fill: #1e293b;
+    -fx-padding: 3 6 3 6;
+}
+.tcg-explorer-tree .tree-cell:hover {
+    -fx-background-color: #f1f5f9;
+}
+.tcg-explorer-tree .tree-cell:selected {
+    -fx-background-color: #2980b9;
+    -fx-text-fill: #ffffff;
+    -fx-font-weight: bold;
+}
+.tcg-explorer-table {
+    -fx-background-color: #ffffff;
+    -fx-border-color: transparent;
+    -fx-font-size: 11.5px;
+    -fx-table-cell-border-color: #e2e8f0;
+}
+.tcg-explorer-table .column-header {
+    -fx-background-color: #f1f5f9;
+    -fx-border-color: transparent #cbd5e1 #cbd5e1 transparent;
+    -fx-border-width: 0 1 1 0;
+    -fx-font-weight: bold;
+    -fx-font-size: 11px;
+    -fx-text-fill: #334155;
+}
+.tcg-explorer-table .table-row-cell:odd {
+    -fx-background-color: #fafbfc;
+}
+.tcg-explorer-table .table-row-cell:selected {
+    -fx-background-color: #dbeafe;
+    -fx-text-fill: #1e293b;
+}
+.tcg-explorer-table .table-cell {
+    -fx-border-color: transparent #e2e8f0 #f1f5f9 transparent;
+    -fx-border-width: 0 1 1 0;
+    -fx-padding: 3 6 3 6;
+}

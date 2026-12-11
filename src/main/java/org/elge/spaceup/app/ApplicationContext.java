@@ -171,5 +171,38 @@ public class ApplicationContext {
             org.elge.spaceup.service.UpdateService.class,
             org.elge.spaceup.service.UpdateService::new
         );
+
+        registerSingleton(
+            org.elge.spaceup.service.TerrainAnalysisService.class,
+            org.elge.spaceup.service.TerrainAnalysisService::new
+        );
+
+        registerSingleton(
+            org.elge.spaceup.service.ProfileService.class,
+            org.elge.spaceup.service.ProfileService::new
+        );
+
+        registerSingleton(
+            org.elge.spaceup.service.SurfaceModelingService.class,
+            () -> new org.elge.spaceup.service.SurfaceModelingService(
+                get(org.elge.spaceup.service.TriangulationService.class),
+                get(org.elge.spaceup.service.ContourService.class)
+            )
+        );
+
+        registerSingleton(
+            org.elge.spaceup.service.TerrainQaService.class,
+            org.elge.spaceup.service.TerrainQaService::new
+        );
+
+        registerSingleton(
+            org.elge.spaceup.service.GisExportService.class,
+            org.elge.spaceup.service.GisExportService::new
+        );
+
+        registerSingleton(
+            org.elge.spaceup.service.LandXmlDxfImportService.class,
+            org.elge.spaceup.service.LandXmlDxfImportService::new
+        );
     }
 }

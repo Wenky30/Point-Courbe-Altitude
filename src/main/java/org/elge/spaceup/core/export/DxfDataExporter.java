@@ -30,12 +30,25 @@ public class DxfDataExporter implements DataExporter {
             }
             
             Map<String, List<Point>> groupedLinks = PointSearchFilter.groupByDescription(project.getPoints());
+            java.util.List<List<Point>> allBreaklines = new java.util.ArrayList<>(project.getCustomBreaklines());
+            if (project.getBreaklineDescriptions() != null) {
+                for (String desc : project.getBreaklineDescriptions()) {
+                    List<Point> pts = groupedLinks.get(desc);
+                    if (pts != null && pts.size() >= 2) {
+                        allBreaklines.add(pts);
+                    }
+                }
+            }
             exportService.export(
                 project.getPoints(),
                 project.getContours(),
                 project.getTriangles(),
                 groupedLinks,
                 project.getClosedLoops(),
+                allBreaklines,
+                project.getAxes(),
+                project.getParcels(),
+                project.getDimensions(),
                 false,
                 destination.toString()
             );
